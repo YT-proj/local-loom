@@ -16,6 +16,17 @@ echo "Compiling…"
 swiftc -O -target "$(uname -m)-apple-macos13.0" -o "$OUT/Contents/MacOS/LocalLoom" "$HERE/LocalLoom.swift" \
   -framework AppKit -framework Carbon
 
+# Captions and chapter helper: needs the macOS 26 SDK. Optional, so failures only warn.
+mkdir -p "$ROOT/bin"
+if swiftc -parse-as-library -O -target "$(uname -m)-apple-macos26.0" -o "$ROOT/bin/loom-ai" "$HERE/LoomAI.swift" \
+  >"$WORK/loom-ai.log" 2>&1; then
+  codesign --force --sign - "$ROOT/bin/loom-ai" >/dev/null 2>&1 || true
+  echo "Built bin/loom-ai (captions and chapters)"
+else
+  rm -f "$ROOT/bin/loom-ai"
+  echo "Note: captions need macOS 26 and its command line tools; skipped the captions helper."
+fi
+
 cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

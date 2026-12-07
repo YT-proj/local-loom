@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Builds "Local Loom.app" (menu bar app) and installs it to ~/Applications.
+# Builds "Local Loom.app" (menu bar app) and installs it to ~/Applications (or /Applications if it already lives there).
 # Usage: ./desktop/build.sh [--no-install]
 set -euo pipefail
 
@@ -72,9 +72,12 @@ codesign --force --sign - "$OUT" >/dev/null
 echo "Built $OUT"
 
 if [[ "${1:-}" != "--no-install" ]]; then
-  mkdir -p "$HOME/Applications"
+  # Keep whichever Applications folder it already lives in (moving it loses Screen Recording access).
+  DEST="$HOME/Applications"
+  [[ -d "/Applications/Local Loom.app" && ! -d "$HOME/Applications/Local Loom.app" ]] && DEST="/Applications"
+  mkdir -p "$DEST"
   pkill -x LocalLoom 2>/dev/null || true
-  rm -rf "$HOME/Applications/Local Loom.app"
-  cp -R "$OUT" "$HOME/Applications/"
-  echo "Installed to ~/Applications/Local Loom.app"
+  rm -rf "$DEST/Local Loom.app"
+  cp -R "$OUT" "$DEST/"
+  echo "Installed to $DEST/Local Loom.app"
 fi

@@ -36,7 +36,7 @@ export async function mount(root) {
   }
 
   function card(p) {
-    const thumb = p.thumbs?.length ? `/media/${p.id}/thumbs/${p.thumbs[Math.min(1, p.thumbs.length - 1)]}` : '';
+    const thumb = p.poster ? `/media/${p.id}/${p.poster}` : p.thumbs?.length ? `/media/${p.id}/thumbs/${p.thumbs[Math.min(1, p.thumbs.length - 1)]}` : '';
     let badge = '';
     if (p.status === 'recording') badge = p.recoverable ? 'Unfinished' : 'Empty';
     else if (p.status !== 'ready') badge = 'Error';

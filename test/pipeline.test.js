@@ -55,6 +55,7 @@ test('finalise and export with every effect', { timeout: 180000 }, async () => {
     assert.ok(project.camera);
     assert.ok(project.thumbs.length > 0);
     assert.equal(project.wave, 'wave.png');
+    assert.equal(project.poster, 'poster.jpg');
 
     const sil = await detectSilences(path.join(dir, project.screen.file), -35, 1);
     assert.equal(sil.length, 1);

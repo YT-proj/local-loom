@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { finaliseRecording, detectSilences, detectScenes, FFMPEG } from './lib/media.js';
+import { finaliseRecording, detectSilences, detectScenes, makePoster, FFMPEG } from './lib/media.js';
 import { aiStatus, transcribe, writeChapters } from './lib/ai.js';
 import { groupWords, planSections, buildCards } from './public/js/captions.js';
 import { startExport, getJob, cancelJob, RESOLUTIONS, QUALITY } from './lib/export.js';
@@ -181,6 +181,17 @@ async function listProjects() {
       // A recording that never finished: offer recovery if data exists.
       const raw = await fsp.stat(path.join(projDir(p.id), 'screen.raw.webm')).catch(() => null);
       p.recoverable = !!raw?.size && !busy.has(p.id);
+    }
+    // Recordings made before posters existed get one in the background.
+    if (p.status === 'ready' && !p.poster && p.screen?.file && !busy.has(`${p.id}:poster`)) {
+      busy.add(`${p.id}:poster`);
+      makePoster(projDir(p.id), p.screen.file, p.duration).then(async (poster) => {
+        const fresh = await readProject(p.id);
+        if (fresh && poster) {
+          fresh.poster = poster;
+          await writeProject(fresh);
+        }
+      }).catch(() => {}).finally(() => busy.delete(`${p.id}:poster`));
     }
     out.push(p);
   }

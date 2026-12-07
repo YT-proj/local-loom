@@ -5,6 +5,7 @@ A lightweight screen recorder that runs entirely on your Mac. Record your screen
 - **Private:** no account and no uploads. Recordings and exports stay in a folder on your Mac.
 - **Quick:** press ⌥⇧L from any app to bring up the recorder.
 - **Tidy:** remove pauses in one click, zoom into small text, move or resize your camera bubble, then export.
+- **Captioned:** one click turns your speech into captions and suggests a title card and chapter cards, all on your Mac.
 
 It is a small Node.js server with a Chrome interface and a menu bar app. ffmpeg does the video work. There are no npm packages to install.
 
@@ -58,6 +59,16 @@ Your camera is recorded as its own track, so the bubble can be moved, resized, r
 | Undo / redo | Cmd+Z / Shift+Cmd+Z |
 | Timeline zoom | + and − buttons, or Cmd + scroll |
 
+### Captions and chapters
+
+Open the **Captions** or **Chapters** tab in the side panel.
+
+- **Generate captions** transcribes your voice on this Mac (nothing is uploaded). Click any line to fix it: **Enter** splits a line at the cursor, **⌫** at the start joins it to the line above, and **Find / Replace all** fixes a misheard name everywhere. Drag the purple blocks on the timeline to retime them.
+- **Suggest title and chapters** adds a title card and a card at each new topic (number, title and why it matters). Chapters start where the screen changes or you pause between topics; Apple Intelligence writes the wording. Every card can be edited, moved or deleted.
+- Captions and cards are burned into the export, and an `.srt` caption file is saved next to the MP4.
+
+Needs macOS 26 or later. Without Apple Intelligence (or with it turned off), chapter titles fall back to the first words of each part.
+
 Edits save automatically. Nothing is ever destroyed: the original recording is kept and edits are applied on export.
 
 ## Export
@@ -91,10 +102,14 @@ See [INSTALL.md](INSTALL.md#troubleshooting).
 ```
 server.js              HTTP server (127.0.0.1 only): uploads, processing, export jobs, menu bar remote
 lib/media.js           ffmpeg helpers: remux, thumbnails, waveform, pause detection
-lib/export.js          Builds the ffmpeg filter graph for cuts, zooms, highlights and the camera
+lib/export.js          Builds the ffmpeg filter graph for cuts, zooms, highlights, the camera and the text layer
+lib/ai.js              Runs bin/loom-ai for on-device transcription and chapter wording
+public/js/captions.js  Caption grouping, chapter planning, SRT (shared with the server)
+public/js/text.js      Draws captions and cards, for the preview and the export text layer
 public/js/effects.js   Shared maths so the preview matches the export frame for frame
 public/js/*.js         Library, recorder, editor, timeline and preview UI
 desktop/LocalLoom.swift  Menu bar app: starts the server, global shortcuts, recording timer
-desktop/build.sh       Compiles and installs the menu bar app
+desktop/LoomAI.swift   loom-ai helper: Apple SpeechTranscriber + Foundation Models (macOS 26+)
+desktop/build.sh       Compiles and installs the menu bar app and bin/loom-ai
 test/                  npm test: builds synthetic recordings, exports with every effect, checks the result
 ```

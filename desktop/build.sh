@@ -1,0 +1,60 @@
+#!/bin/zsh
+# Builds "Local Loom.app" (menu bar app) and installs it to ~/Applications.
+# Usage: ./desktop/build.sh [--no-install]
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+OUT="$ROOT/dist/Local Loom.app"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+rm -rf "$OUT"
+mkdir -p "$OUT/Contents/MacOS" "$OUT/Contents/Resources"
+
+echo "Compiling…"
+swiftc -O -target "$(uname -m)-apple-macos13.0" -o "$OUT/Contents/MacOS/LocalLoom" "$HERE/LocalLoom.swift" \
+  -framework AppKit -framework Carbon
+
+cat > "$OUT/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>local.loom.menubar</string>
+  <key>CFBundleName</key><string>Local Loom</string>
+  <key>CFBundleDisplayName</key><string>Local Loom</string>
+  <key>CFBundleExecutable</key><string>LocalLoom</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>0.2.0</string>
+  <key>CFBundleVersion</key><string>2</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Local Loom brings its Chrome window to the front when you use the shortcut.</string>
+  <key>LoomRoot</key><string>$ROOT</string>
+</dict>
+</plist>
+PLIST
+
+# Icon: render the favicon SVG and build an .icns (skipped quietly if it fails).
+if qlmanage -t -s 1024 -o "$WORK" "$ROOT/public/favicon.svg" >/dev/null 2>&1 && [ -f "$WORK/favicon.svg.png" ]; then
+  ICONSET="$WORK/AppIcon.iconset"
+  mkdir -p "$ICONSET"
+  for s in 16 32 128 256 512; do
+    sips -z $s $s "$WORK/favicon.svg.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+    sips -z $((s*2)) $((s*2)) "$WORK/favicon.svg.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+  done
+  iconutil -c icns "$ICONSET" -o "$OUT/Contents/Resources/AppIcon.icns" || true
+fi
+
+codesign --force --sign - "$OUT" >/dev/null
+echo "Built $OUT"
+
+if [[ "${1:-}" != "--no-install" ]]; then
+  mkdir -p "$HOME/Applications"
+  pkill -x LocalLoom 2>/dev/null || true
+  rm -rf "$HOME/Applications/Local Loom.app"
+  cp -R "$OUT" "$HOME/Applications/"
+  echo "Installed to ~/Applications/Local Loom.app"
+fi

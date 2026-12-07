@@ -1,0 +1,15 @@
+{
+  "name": "local-loom",
+  "version": "0.2.0",
+  "description": "Local screen and camera recorder with zooms, highlights, a timeline editor and MP4 export.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server.js --open",
+    "serve": "node server.js",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

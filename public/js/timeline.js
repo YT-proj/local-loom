@@ -1,5 +1,6 @@
 import { clamp, MIN_SEG, mergeRanges } from './effects.js';
 import { fmtTime, esc } from './util.js';
+import { visibleText } from './captions.js';
 
 const STEPS = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1200];
 
@@ -112,7 +113,7 @@ export class Timeline {
         d.style.left = `${s.start * pps}px`;
         d.style.width = `${Math.max(4, (s.end - s.start) * pps)}px`;
         const label = tr.kind === 'cuts' ? 'Cut' : tr.kind === 'zooms' ? `${s.scale.toFixed(1)}×` : tr.kind === 'spots' ? 'Highlight'
-          : tr.kind === 'captions' ? s.text || '(empty)' : tr.kind === 'cards' ? `${s.kind === 'title' ? 'Title: ' : ''}${s.title}` : s.mode === 'full' ? 'Full camera' : 'Hidden';
+          : tr.kind === 'captions' ? visibleText(s, edits.cuts) || '(cut)' : tr.kind === 'cards' ? `${s.kind === 'title' ? 'Title: ' : ''}${s.title}` : s.mode === 'full' ? 'Full camera' : 'Hidden';
         d.innerHTML = `<span>${esc(label)}</span>`;
         d.title = `${label}: ${fmtTime(s.start, true)} to ${fmtTime(s.end, true)}`;
         el.appendChild(d);

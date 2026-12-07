@@ -1,7 +1,10 @@
 // Side panel tabs for captions and title/chapter cards.
 import { api, esc, fmtTime, toast, uid } from './util.js';
-import { activeAt, MIN_SEG } from './effects.js';
-import { splitCaption, joinCaptions, replaceAll, TITLE_SECS, CHAPTER_SECS } from './captions.js';
+import { activeAt, MIN_SEG, mergeRanges } from './effects.js';
+import {
+  splitCaption, joinCaptions, replaceAll, syncWords, allWords, wordsRange, subtractRange, fillerRanges, isFiller, isWordCut,
+  TITLE_SECS, CHAPTER_SECS,
+} from './captions.js';
 
 /**
  * ed: { S, id, project, dur, hasAudio, mutate, snapshot, changed, scheduleSave, seek, timeline,
@@ -14,6 +17,9 @@ export function createCaptionsPanel(ed) {
   let typing = null; // caption/card id being typed into (one undo step per focus)
   let lastNow = null;
   let root = null;
+  let mode = 'fix'; // captions tab: 'fix' text or 'cut' the video by text
+  let flat = []; // all words in order, as last drawn in cut mode
+  let curWord = -1;
 
   const aiReady = api('GET', '/api/ai/status').then((s) => {
     ai = s;
@@ -93,12 +99,22 @@ export function createCaptionsPanel(ed) {
     }
     const now = activeAt(caps, S.t);
     lastNow = now?.id || null;
-    return `<div class="group">
+    const fillers = fillerRanges(caps, S.edits.cuts).length;
+    const head = `<div class="group">
+      <div class="segmented" data-cap="mode">
+        <button data-v="fix" class="${mode === 'fix' ? 'on' : ''}">Fix text</button>
+        <button data-v="cut" class="${mode === 'cut' ? 'on' : ''}">Cut by text</button>
+      </div>
+      <button class="btn" data-cap="fillers" ${fillers ? '' : 'disabled'}>${fillers ? `Remove filler words (${fillers})` : 'No filler words to remove'}</button>`;
+    if (mode === 'cut') return `${head}
+      <p class="hint">Select words and press <b>⌫</b> to cut them from the video. Select cut words and press <b>⌫</b> again to bring them back. Click a word to jump to it.</p>
+    </div>${cutListHtml(caps)}`;
+    return `${head}
       <label class="check"><input type="checkbox" data-cap="show" ${st.show ? 'checked' : ''}> Show captions on the video</label>
       <div class="segmented" data-cap="size">
         ${['s', 'm', 'l'].map((v) => `<button data-v="${v}" class="${st.size === v ? 'on' : ''}">${{ s: 'Small', m: 'Medium', l: 'Large' }[v]}</button>`).join('')}
       </div>
-      <div class="findrow"><input type="text" id="capFind" placeholder="Find" spellcheck="false"><input type="text" id="capRepl" placeholder="Replace with" spellcheck="false"><button class="btn small" data-cap="replace">Replace all</button></div>
+      <div class="findrow"><input type="text" id="capFind" placeholder="Find" spellcheck="false"><input type="text" id="capRepl" placeholder="Replace" spellcheck="false"><button class="btn small" data-cap="replace">Replace all</button></div>
       <p class="hint">Click a line to fix it. <b>Enter</b> splits it at the cursor, <b>⌫</b> at the start joins it to the line above. Exports also save an .srt file.</p>
     </div>
     <div class="caplist" id="caplist">
@@ -109,6 +125,65 @@ export function createCaptionsPanel(ed) {
     </div>
     <div class="row"><button class="btn small" data-cap="add">Add at playhead</button><button class="btn small ghost" data-cap="generate">Transcribe again</button></div>`;
   }
+
+  // Every word as its own span, cut ones struck through.
+  function cutListHtml(caps) {
+    flat = allWords(caps);
+    curWord = -1;
+    const cuts = S.edits.cuts;
+    const byCap = new Map();
+    flat.forEach((w, i) => {
+      if (!byCap.has(w.cap)) byCap.set(w.cap, []);
+      byCap.get(w.cap).push(`<span class="w${isWordCut([w.t0, w.t1], cuts) ? ' cut' : ''}${isFiller(w.text) ? ' filler' : ''}" data-wi="${i}">${esc(w.text)}</span>`);
+    });
+    const sorted = [...caps].sort((a, b) => a.start - b.start);
+    return `<div class="caplist wordlist" id="caplist">
+      ${sorted.map((c) => `<div class="caprow cutrow${c.id === lastNow ? ' now' : ''}" data-id="${c.id}">
+        <button class="ts num" data-cap="jump" title="Jump here">${ts(c.start)}</button>
+        <div class="wordline">${(byCap.get(c.id) || []).join(' ')}</div></div>`).join('')}
+    </div>`;
+  }
+
+  // Cut the selected words, or bring them back if they are all cut already.
+  function cutSelection() {
+    const selection = window.getSelection();
+    if (!root || !selection || selection.isCollapsed) return false;
+    const spans = [...root.querySelectorAll('.wordlist .w')].filter((el) => selection.containsNode(el, true));
+    if (!spans.length) return false;
+    const idx = spans.map((el) => +el.dataset.wi).filter((i) => flat[i]);
+    const i = Math.min(...idx);
+    const j = Math.max(...idx);
+    const r = wordsRange(flat, i, j);
+    const allCut = idx.every((k) => isWordCut([flat[k].t0, flat[k].t1], S.edits.cuts));
+    const n = j - i + 1;
+    ed.mutate((e) => {
+      if (allCut) e.cuts = subtractRange(e.cuts, r.start, r.end);
+      else e.cuts = mergeRanges([...e.cuts, r], dur).map((c) => ({ id: uid(), ...c }));
+    });
+    selection.removeAllRanges();
+    toast(allCut ? `Brought back ${n} ${n === 1 ? 'word' : 'words'}` : `Cut ${n} ${n === 1 ? 'word' : 'words'} (${(r.end - r.start).toFixed(1)} s). ⌘Z to undo.`);
+    return true;
+  }
+
+  function removeFillers() {
+    const ranges = fillerRanges(S.edits.captions, S.edits.cuts);
+    if (!ranges.length) return;
+    const secs = ranges.reduce((a, r) => a + r.end - r.start, 0);
+    ed.mutate((e) => { e.cuts = mergeRanges([...e.cuts, ...ranges], dur).map((c) => ({ id: uid(), ...c })); });
+    toast(`Cut ${ranges.length} filler ${ranges.length === 1 ? 'word' : 'words'} (${secs.toFixed(1)} s). Each is a cut on the timeline; ⌘Z to undo.`);
+  }
+
+  // Cut mode keys: ⌫, Delete or X act on the selected words before the editor's own shortcuts.
+  function onWindowKey(e) {
+    if (S.tab !== 'captions' || mode !== 'cut' || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (!['Backspace', 'Delete', 'x', 'X'].includes(e.key)) return;
+    if (e.target.closest?.('input, textarea')) return;
+    if (cutSelection()) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    }
+  }
+  window.addEventListener('keydown', onWindowKey, true);
 
   function chaptersHtml() {
     const cards = S.edits.cards;
@@ -168,6 +243,21 @@ export function createCaptionsPanel(ed) {
   // Keep the "now playing" caption highlighted without redrawing the panel.
   function onTime(t) {
     if (S.tab !== 'captions' || !root) return;
+    if (mode === 'cut' && flat.length) {
+      let lo = 0;
+      let hi = flat.length - 1;
+      let k = -1;
+      while (lo <= hi) {
+        const m = (lo + hi) >> 1;
+        if (flat[m].t0 <= t) { k = m; lo = m + 1; } else hi = m - 1;
+      }
+      if (k >= 0 && t > flat[k].t1 + 0.15) k = -1;
+      if (k !== curWord) {
+        root.querySelector('.w.cur')?.classList.remove('cur');
+        if (k >= 0) root.querySelector(`.w[data-wi="${k}"]`)?.classList.add('cur');
+        curWord = k;
+      }
+    }
     const now = activeAt(S.edits.captions, t)?.id || null;
     if (now === lastNow) return;
     lastNow = now;
@@ -250,6 +340,11 @@ export function createCaptionsPanel(ed) {
       ed.renderInspector();
       return true;
     }
+    const word = e.target.closest('.wordlist .w');
+    if (word) {
+      if (window.getSelection()?.isCollapsed && flat[+word.dataset.wi]) ed.seek(flat[+word.dataset.wi].t0 + 0.01);
+      return true;
+    }
     const capEl = e.target.closest('[data-cap]');
     const cardEl = e.target.closest('[data-card]');
     if (!capEl && !cardEl) return false;
@@ -257,6 +352,11 @@ export function createCaptionsPanel(ed) {
     if (capEl) {
       const a = capEl.dataset.cap;
       if (a === 'generate') generateCaptions();
+      else if (a === 'fillers') removeFillers();
+      else if (e.target.closest('.segmented[data-cap="mode"] button')) {
+        mode = e.target.closest('button').dataset.v;
+        ed.renderInspector();
+      }
       else if (a === 'add') addCaption();
       else if (a === 'jump' || a === 'text') {
         const c = capById(rowId);
@@ -309,7 +409,9 @@ export function createCaptionsPanel(ed) {
       const c = capById(rowId);
       if (!c) return true;
       beginTyping(`cap:${c.id}`);
-      c.text = t.value.replace(/\n/g, ' ');
+      const text = t.value.replace(/\n/g, ' ');
+      c.words = syncWords(c, text);
+      c.text = text;
       ed.timeline.render();
       ed.scheduleSave();
       return true;
@@ -401,6 +503,7 @@ export function createCaptionsPanel(ed) {
   }
 
   return {
+    destroy: () => window.removeEventListener('keydown', onWindowKey, true),
     tabsHtml, body, afterRender, onTime, onClick, onInput, onChange, onKeydown, onFocusOut, revealSelection,
   };
 }

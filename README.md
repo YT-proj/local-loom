@@ -65,6 +65,8 @@ Open the **Captions** or **Chapters** tab in the side panel.
 
 - **Generate captions** transcribes your voice on this Mac (nothing is uploaded). Click any line to fix it: **Enter** splits a line at the cursor, **⌫** at the start joins it to the line above, and **Find / Replace all** fixes a misheard name everywhere. Drag the purple blocks on the timeline to retime them.
 - **Suggest title and chapters** adds a title card and a card at each new topic (number, title and why it matters). Chapters start where the screen changes or you pause between topics; Apple Intelligence writes the wording. Every card can be edited, moved or deleted.
+- **Remove filler words** (Captions tab) cuts every "um", "uh", "er" and "hmm" in one click. Each one becomes an ordinary cut on the timeline.
+- **Cut by text** (Captions tab): select words and press **⌫** to cut them from the video; select cut words and press **⌫** again to bring them back. Click a word to jump to it.
 - Captions and cards are burned into the export, and an `.srt` caption file is saved next to the MP4.
 
 Needs macOS 26 or later. Without Apple Intelligence (or with it turned off), chapter titles fall back to the first words of each part.

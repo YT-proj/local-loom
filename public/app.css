@@ -264,3 +264,13 @@ label.check input { accent-color: var(--accent); width: 15px; height: 15px; }
 .tl-range { position: absolute; top: 26px; bottom: 0; background: rgba(139,123,255,.16); border-left: 1px solid var(--accent); border-right: 1px solid var(--accent); pointer-events: none; }
 .tl-playhead { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #fff; pointer-events: none; z-index: 5; box-shadow: 0 0 6px rgba(0,0,0,.6); }
 .tl-playhead::before { content: ''; position: absolute; top: 0; left: -6px; border: 7px solid transparent; border-top: 9px solid #fff; }
+
+/* Cut by text */
+.cutrow { align-items: start; grid-template-columns: 44px 1fr; }
+.wordline { font-size: 13px; line-height: 1.6; padding: 2px 4px; cursor: text; user-select: text; }
+.wordline .w { border-radius: 3px; padding: 1px 0; cursor: pointer; }
+.wordline .w:hover { background: rgba(255,255,255,.08); }
+.wordline .w.filler { color: var(--spot); }
+.wordline .w.cut { color: var(--dim); text-decoration: line-through; text-decoration-color: var(--cut); text-decoration-thickness: 1.5px; }
+.wordline .w.cur { background: rgba(192,140,255,.3); color: #fff; }
+.wordline ::selection { background: rgba(255,90,95,.35); }

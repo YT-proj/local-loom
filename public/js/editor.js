@@ -879,6 +879,7 @@ export async function mount(root, id) {
     S.alive = false;
     cancelAnimationFrame(raf);
     document.removeEventListener('keydown', onKey);
+    panel.destroy();
     window.removeEventListener('pagehide', onPageHide);
     timeline.destroy();
     document.querySelectorAll('.overlay').forEach((o) => o.remove());

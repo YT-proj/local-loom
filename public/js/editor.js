@@ -2,7 +2,7 @@ import { api, esc, fmtTime, fmtDate, toast, modal, uid, $, sleep } from './util.
 import { Timeline } from './timeline.js';
 import { drawFrame, hitBubble } from './preview.js';
 import {
-  keptSegments, outputDuration, mergeRanges, clamp, MIN_SEG, sanitiseEdits, defaultEdits, outputSize, FPS,
+  keptSegments, outputDuration, mergeRanges, clamp, MIN_SEG, sanitiseEdits, defaultEdits, outputSize, FPS, zoomsFromClicks,
 } from './effects.js';
 import { drawText, textState } from './text.js';
 import { createCaptionsPanel } from './captions-panel.js';
@@ -302,6 +302,15 @@ export async function mount(root, id) {
     spot: () => addSeg('spots', { x: 0.25, y: 0.25, w: 0.5, h: 0.5 }, 3),
     hide: () => hasCam && addSeg('camera', { mode: 'hidden' }, 3),
     full: () => hasCam && addSeg('camera', { mode: 'full' }, 3),
+    clickZooms() {
+      const add = zoomsFromClicks(project.clicks, dur, S.edits.zooms);
+      if (!add.length) return;
+      mutate((e) => {
+        e.zooms.push(...add.map((z) => ({ id: uid(), ...z })));
+        e.zooms.sort((a, b) => a.start - b.start);
+      });
+      toast(`Added ${add.length} ${add.length === 1 ? 'zoom' : 'zooms'}. Click one on the timeline to adjust it, or ⌘Z to undo.`);
+    },
     remove() {
       const seg = selectedSeg();
       if (!seg) return;
@@ -395,6 +404,12 @@ export async function mount(root, id) {
           <span>Edits</span><span>${e.cuts.length} cuts, ${e.zooms.length} zooms, ${e.spots.length} highlights</span>
           <span>Text</span><span>${e.captions.length} captions, ${e.cards.length} cards</span>
         </div></div>`;
+      if (project.clicks?.length) {
+        const n = zoomsFromClicks(project.clicks, dur, e.zooms).length;
+        html += `<div class="sep"></div><div class="group"><h3><span class="swatch" style="background:var(--zoom)"></span>Your clicks</h3>
+          <p class="hint">${project.clicks.length} ${project.clicks.length === 1 ? 'click was' : 'clicks were'} recorded. Add a zoom on each spot you clicked; nearby clicks share one zoom.</p>
+          <button class="btn" data-act="clickZooms" ${n ? '' : 'disabled'}>${n ? `Zoom to my clicks (${n})` : 'Every click already has a zoom'}</button></div>`;
+      }
       if (hasCam) {
         const b = e.bubble;
         html += `<div class="sep"></div><div class="group"><h3>Camera bubble</h3>

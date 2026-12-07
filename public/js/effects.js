@@ -91,6 +91,50 @@ export function outputDuration(cuts, duration) {
   return keptSegments(cuts, duration).reduce((a, s) => a + s.end - s.start, 0);
 }
 
+// Suggested zooms from recorded clicks: nearby clicks close in time share one zoom.
+// clicks: [{t, x, y}] (x, y 0..1 of the screen). Skips time already covered by a zoom.
+export function zoomsFromClicks(clicks, duration, existing = [], { scale = 1.8, before = 0.8, after = 2.2 } = {}) {
+  const sorted = [...(clicks || [])].filter((c) => c.t >= 0 && c.t <= duration).sort((a, b) => a.t - b.t);
+  const groups = [];
+  for (const c of sorted) {
+    const g = groups[groups.length - 1];
+    if (g) {
+      const cx = g.sx / g.n;
+      const cy = g.sy / g.n;
+      if (c.t - g.last <= 2.5 && Math.hypot(c.x - cx, c.y - cy) <= 0.18) {
+        g.last = c.t;
+        g.sx += c.x;
+        g.sy += c.y;
+        g.n++;
+        continue;
+      }
+    }
+    groups.push({ first: c.t, last: c.t, sx: c.x, sy: c.y, n: 1 });
+  }
+  const taken = [...(existing || [])].map((z) => ({ start: z.start, end: z.end }));
+  const out = [];
+  for (const g of groups) {
+    let start = Math.max(0, g.first - before);
+    let end = Math.min(duration, g.last + after);
+    // Hand over from the previous suggestion halfway between the clicks.
+    const prev = out[out.length - 1];
+    if (prev && prev.end > start) {
+      const mid = (prev.lastClick + g.first) / 2;
+      prev.end = Math.max(prev.start + 0.6, mid);
+      start = prev.end;
+    }
+    for (const o of taken) {
+      if (o.end <= start || o.start >= end) continue;
+      if (o.start <= g.first) start = Math.max(start, o.end);
+      else end = Math.min(end, o.start);
+    }
+    if (end - start < 1.2) continue;
+    const w = 1 / scale;
+    out.push({ start, end, scale, x: clamp(g.sx / g.n, w / 2, 1 - w / 2), y: clamp(g.sy / g.n, w / 2, 1 - w / 2), lastClick: g.last });
+  }
+  return out.filter((z) => z.end - z.start >= 0.6).map(({ lastClick, ...z }) => z);
+}
+
 // Camera bubble placement in pixels for a W x H frame.
 export function bubbleGeom(bubble, W, H) {
   const size = Math.max(2, Math.round((bubble.size * H) / 2) * 2);

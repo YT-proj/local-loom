@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { FFMPEG, run, probe, finaliseRecording, detectSilences } from '../lib/media.js';
 import { buildExportPlan, startExport, getJob } from '../lib/export.js';
-import { defaultEdits, keptSegments, zoomRect, segProgress, outputDuration } from '../public/js/effects.js';
+import { defaultEdits, keptSegments, zoomRect, segProgress, outputDuration, zoomsFromClicks } from '../public/js/effects.js';
 
 test('effects maths', () => {
   assert.deepEqual(keptSegments([{ start: 2, end: 3 }, { start: 2.5, end: 4 }], 10), [
@@ -20,6 +20,37 @@ test('effects maths', () => {
   assert.equal(r.w, 0.5);
   assert.equal(r.x, 0.5); // clamped to the right edge
   assert.equal(r.y, 0); // clamped to the top
+});
+
+test('zooms from clicks', () => {
+  const clicks = [{ t: 2, x: 0.6, y: 0.4 }, { t: 3, x: 0.62, y: 0.42 }, { t: 9, x: 0.1, y: 0.9 }, { t: 9.5, x: 0.9, y: 0.1 }];
+  const z = zoomsFromClicks(clicks, 20, [{ start: 0, end: 1.5 }]);
+  assert.equal(z.length, 3); // first two merge; the far-apart pair stay separate
+  assert.equal(z[0].start, 1.5); // starts after the existing zoom
+  assert.ok(Math.abs(z[0].x - 0.61) < 0.01);
+  assert.ok(z[1].end <= z[2].start);
+  assert.ok(z.every((v) => v.x >= 0.5 / v.scale && v.x <= 1 - 0.5 / v.scale));
+});
+
+test('native capture: screen file plus browser microphone, lined up', { timeout: 120000 }, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'loom-native-'));
+  try {
+    // Screen with a quiet system-sound track (as loom-rec writes it) and a mic that starts 0.5 s later.
+    await run(FFMPEG, ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'testsrc2=s=1280x720:r=30:d=4', '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo',
+      '-t', '4', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-c:a', 'aac', path.join(dir, 'screen.native.mov')]);
+    await run(FFMPEG, ['-hide_banner', '-y', '-f', 'lavfi', '-i', 'sine=f=440:d=3', '-c:a', 'libopus', path.join(dir, 'mic.raw.webm')]);
+    const project = { id: 'nat', title: 'Native', hasCamera: false, status: 'recording', native: true };
+    await finaliseRecording(dir, project, { micOffset: 0.5 });
+    assert.equal(project.status, 'ready');
+    assert.equal(project.screen.file, 'screen.mp4');
+    assert.ok(project.screen.hasAudio);
+    assert.ok(Math.abs(project.duration - 4) < 0.2, `duration ${project.duration}`);
+    const sil = await detectSilences(path.join(dir, 'screen.mp4'), -35, 0.3);
+    assert.ok(sil.length && sil[0].start < 0.05 && Math.abs(sil[0].end - 0.5) < 0.1, JSON.stringify(sil)); // quiet until the mic starts
+    await assert.rejects(fs.stat(path.join(dir, 'screen.native.mov')));
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
 
 async function makeFixture(dir, { audio = true, camera = true } = {}) {

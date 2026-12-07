@@ -27,6 +27,15 @@ else
   echo "Note: captions need macOS 26 and its command line tools; skipped the captions helper."
 fi
 
+# Native screen recorder (ScreenCaptureKit, macOS 13+). Optional: the browser recorder still works without it.
+if swiftc -O -target "$(uname -m)-apple-macos13.0" -o "$ROOT/bin/loom-rec" "$HERE/LoomRec.swift" >"$WORK/loom-rec.log" 2>&1; then
+  codesign --force --sign - --identifier local.loom.rec "$ROOT/bin/loom-rec" >/dev/null 2>&1 || true
+  echo "Built bin/loom-rec (native screen recording)"
+else
+  rm -f "$ROOT/bin/loom-rec"
+  echo "Note: could not build the native screen recorder; recording will use Chrome."
+fi
+
 cat > "$OUT/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -47,6 +47,8 @@ export async function mount(root) {
     mode: prefs.mode || 'screen+cam',
     camId: prefs.camId || '',
     micId: prefs.micId ?? '',
+    source: prefs.source || '', // 'native:<display id>' or 'chrome'
+    native: null, // {available, permission, displays}
     camStream: null,
     micStream: null,
     recording: null,
@@ -74,6 +76,12 @@ export async function mount(root) {
             <button data-mode="screen+cam">Screen + camera</button>
             <button data-mode="screen">Screen only</button>
             <button data-mode="cam">Camera only</button>
+          </div>
+          <div class="field hidden" id="srcField">Screen<select id="srcSel"></select>
+            <div class="hidden" id="permBox" style="display:flex;flex-direction:column;gap:8px">
+              <p class="hint">To record your screen natively (sound from any app, no floating window in the video), allow <b>Local Loom</b> under System Settings › Privacy &amp; Security › Screen Recording.</p>
+              <button class="btn" id="permBtn">Allow screen recording</button>
+            </div>
           </div>
           <label class="field" id="camField">Camera<select id="camSel"></select></label>
           <label class="field">Microphone<select id="micSel"></select>
@@ -112,8 +120,42 @@ export async function mount(root) {
   }
 
   const savePrefs = () => localStorage.setItem(PREFS, JSON.stringify({
-    mode: state.mode, camId: state.camId, micId: state.micId, float: floatCtl.checked,
+    mode: state.mode, camId: state.camId, micId: state.micId, float: floatCtl.checked, source: state.source,
   }));
+  const srcSel = $('#srcSel', root);
+  const useNative = () => state.mode !== 'cam' && !!state.native?.permission && state.source.startsWith('native:');
+
+  // Native recorder: list displays, or offer the permission step.
+  async function loadNative() {
+    state.native = await api('GET', '/api/native/status').catch(() => ({ available: false }));
+    renderSource();
+  }
+  function renderSource() {
+    const n = state.native;
+    const show = state.mode !== 'cam' && n?.available;
+    $('#srcField', root).classList.toggle('hidden', !show);
+    if (!show) return renderModes(false);
+    $('#permBox', root).classList.toggle('hidden', n.permission);
+    srcSel.classList.toggle('hidden', !n.permission);
+    if (n.permission) {
+      const opts = n.displays.map((d) => [`native:${d.id}`, `${d.name}${d.main ? ' (main)' : ''}, ${d.width}×${d.height}`]);
+      opts.push(['chrome', 'Pick a window or tab in Chrome']);
+      srcSel.innerHTML = opts.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('');
+      if (!opts.some(([v]) => v === state.source)) state.source = opts[0][0];
+      srcSel.value = state.source;
+    }
+    renderModes(false);
+  }
+  srcSel.addEventListener('change', () => {
+    state.source = srcSel.value;
+    savePrefs();
+    renderModes(false);
+  });
+  $('#permBtn', root).addEventListener('click', async () => {
+    await api('POST', '/api/native/permission').catch(() => {});
+    toast('If macOS asked, allow Local Loom, then quit and reopen Local Loom from the menu bar.');
+    await loadNative();
+  });
   floatCtl.addEventListener('change', savePrefs);
 
   // Mic level meter
@@ -140,9 +182,16 @@ export async function mount(root) {
     tick();
   }
 
-  function renderModes() {
+  function renderModes(withSource = true) {
+    if (withSource && state.native) return renderSource();
     $$('#modes button', root).forEach((b) => b.classList.toggle('on', b.dataset.mode === state.mode));
     $('#camField', root).classList.toggle('hidden', state.mode === 'screen');
+    if (useNative()) {
+      $('#tip', root).innerHTML = state.mode === 'screen+cam'
+        ? 'Records the whole screen with sound from any app. Local Loom\'s own windows are left out of the video, and your clicks are saved so the editor can zoom to them. Your camera is recorded separately, so you can move or hide the bubble afterwards.'
+        : 'Records the whole screen with sound from any app. Local Loom\'s own windows are left out of the video, and your clicks are saved so the editor can zoom to them.';
+      return;
+    }
     const tips = {
       'screen+cam': 'Chrome will ask which <b>screen, window or tab</b> to share. Your camera is recorded separately, so you can move, resize or hide the bubble afterwards. Tick <b>Share audio</b> in Chrome\'s picker to include tab or system sound.',
       screen: 'Chrome will ask which <b>screen, window or tab</b> to share. Tick <b>Share audio</b> to include tab or system sound.',
@@ -226,6 +275,7 @@ export async function mount(root) {
   });
 
   renderModes();
+  loadNative();
   // Ask once for both permissions so device names are available.
   try {
     const s = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
@@ -273,8 +323,9 @@ export async function mount(root) {
     recBtn.disabled = true;
 
     // Both calls must happen inside the click, before any await.
+    const native = useNative();
     let displayP = null;
-    if (mode !== 'cam') {
+    if (mode !== 'cam' && !native) {
       displayP = navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 30, max: 30 } },
         audio: true,
@@ -302,7 +353,7 @@ export async function mount(root) {
 
     let project;
     try {
-      project = await api('POST', '/api/projects', { title: $('#title', root).value, mode });
+      project = await api('POST', '/api/projects', { title: $('#title', root).value, mode, native });
     } catch (e) {
       stopStream(display);
       pip?.close();
@@ -312,7 +363,7 @@ export async function mount(root) {
     }
 
     const rec = (state.recording = {
-      project, display, pip, recorders: [], paused: false, elapsed: 0, lastTick: 0, stopping: false, discarded: false, starts: {},
+      project, display, pip, native, recorders: [], paused: false, elapsed: 0, lastTick: 0, stopping: false, discarded: false, starts: {},
     });
 
     // Mix microphone and shared audio into one track.
@@ -331,8 +382,8 @@ export async function mount(root) {
     await actx.resume().catch(() => {});
     const audioTracks = audioSources ? dest.stream.getAudioTracks() : [];
 
-    const mainVideo = mode === 'cam' ? state.camStream.getVideoTracks()[0] : display.getVideoTracks()[0];
-    const settings = mainVideo.getSettings();
+    const mainVideo = mode === 'cam' ? state.camStream.getVideoTracks()[0] : native ? null : display.getVideoTracks()[0];
+    const settings = mainVideo?.getSettings() || {};
     const px = (settings.width || 1920) * (settings.height || 1080);
     const mainBitrate = Math.round(Math.min(25e6, Math.max(4e6, px * 30 * 0.12)));
 
@@ -340,13 +391,13 @@ export async function mount(root) {
     const camMime = pickMime(['video/webm;codecs=h264', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm']);
 
     const make = (stream, mime, bitrate, track) => {
-      const r = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate, audioBitsPerSecond: 128000 });
+      const r = new MediaRecorder(stream, { mimeType: mime, ...(bitrate ? { videoBitsPerSecond: bitrate } : {}), audioBitsPerSecond: 128000 });
       const up = new Uploader(project.id, track);
       r.ondataavailable = (e) => {
         if (e.data.size && !rec.discarded) up.push(e.data);
       };
       r.onstart = () => {
-        rec.starts[track] = performance.now();
+        rec.starts[track] = performance.timeOrigin + performance.now(); // wall clock, to line up with native capture
       };
       r.onerror = (e) => {
         toast(`Recorder error: ${e.error?.message || 'unknown'}`, 'error');
@@ -354,11 +405,15 @@ export async function mount(root) {
       };
       rec.recorders.push({ r, up, track });
     };
-    make(new MediaStream([mainVideo, ...audioTracks]), screenMime, mainBitrate, 'screen');
+    if (native) {
+      // The screen comes from the native recorder; the browser keeps the microphone and camera.
+      if (audioTracks.length) make(new MediaStream(audioTracks), pickMime(['audio/webm;codecs=opus', 'audio/webm']), 0, 'mic');
+    } else {
+      make(new MediaStream([mainVideo, ...audioTracks]), screenMime, mainBitrate, 'screen');
+      // Stop when the user clicks Chrome's own "Stop sharing".
+      mainVideo.addEventListener('ended', () => stop());
+    }
     if (mode === 'screen+cam') make(new MediaStream(state.camStream.getVideoTracks()), camMime, 3e6, 'camera');
-
-    // Stop when the user clicks Chrome's own "Stop sharing".
-    mainVideo.addEventListener('ended', () => stop());
 
     // UI
     $('#setup', root).classList.add('hidden');
@@ -382,7 +437,18 @@ export async function mount(root) {
     cd.classList.add('hidden');
     if (rec.stopping) return;
 
-    // Start both together so they stay in sync.
+    if (native) {
+      try {
+        const ev = await api('POST', `/api/projects/${project.id}/native`, { action: 'start', display: state.source.slice(7) });
+        rec.nativeEpoch = ev.epoch;
+      } catch (e) {
+        toast(`Could not start the screen recording: ${e.message}`, 'error');
+        stop({ discard: true });
+        return;
+      }
+      if (rec.stopping) return;
+    }
+    // Start together so they stay in sync.
     for (const { r } of rec.recorders) r.start(1000);
     rec.lastTick = performance.now();
     rec.timer = setInterval(updateTimer, 250);
@@ -412,6 +478,7 @@ export async function mount(root) {
     if (!rec || rec.stopping) return;
     updateTimer();
     rec.paused = !rec.paused;
+    if (rec.native) api('POST', `/api/projects/${rec.project.id}/native`, { action: rec.paused ? 'pause' : 'resume' }).catch(() => {});
     for (const { r } of rec.recorders) {
       if (rec.paused && r.state === 'recording') r.pause();
       if (!rec.paused && r.state === 'paused') r.resume();
@@ -433,7 +500,8 @@ export async function mount(root) {
       r.addEventListener('stop', res, { once: true });
       r.stop();
     })));
-    await Promise.all(stopped);
+    const nativeStop = rec.native ? api('POST', `/api/projects/${rec.project.id}/native`, { action: 'stop' }).catch(() => null) : null;
+    await Promise.all([...stopped, nativeStop]);
     stopStream(rec.display);
     rec.actx?.close();
     rec.pip?.close();
@@ -455,9 +523,10 @@ export async function mount(root) {
     try {
       await Promise.all(rec.recorders.map(({ up }) => up.done()));
       if (rec.recorders.some(({ up }) => up.failed)) toast('Some of the recording could not be saved', 'error');
-      const off = rec.starts.camera && rec.starts.screen ? (rec.starts.camera - rec.starts.screen) / 1000 : 0;
+      const base = rec.native ? rec.nativeEpoch : rec.starts.screen;
+      const off = (t) => (t && base ? (t - base) / 1000 : 0);
       $('#procText', o).textContent = 'Processing…';
-      await api('POST', `/api/projects/${rec.project.id}/finish`, { cameraOffset: off });
+      await api('POST', `/api/projects/${rec.project.id}/finish`, { cameraOffset: off(rec.starts.camera), micOffset: off(rec.starts.mic) });
       state.recording = null;
       o.remove();
       location.hash = `#/edit/${rec.project.id}`;

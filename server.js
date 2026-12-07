@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { finaliseRecording, detectSilences, detectScenes, makePoster, FFMPEG } from './lib/media.js';
 import { aiStatus, transcribe, writeChapters } from './lib/ai.js';
+import { nativeStatus, requestPermission, startNative, controlNative, stopNative, isNativeActive } from './lib/native.js';
 import { groupWords, planSections, buildCards } from './public/js/captions.js';
 import { startExport, getJob, cancelJob, RESOLUTIONS, QUALITY } from './lib/export.js';
 import { sanitiseEdits, defaultEdits, outputSize, FPS } from './public/js/effects.js';
@@ -180,7 +181,8 @@ async function listProjects() {
     if (p.status === 'recording') {
       // A recording that never finished: offer recovery if data exists.
       const raw = await fsp.stat(path.join(projDir(p.id), 'screen.raw.webm')).catch(() => null);
-      p.recoverable = !!raw?.size && !busy.has(p.id);
+      const nat = await fsp.stat(path.join(projDir(p.id), 'screen.native.mov')).catch(() => null);
+      p.recoverable = !!(raw?.size || nat?.size) && !busy.has(p.id) && !isNativeActive(p.id);
     }
     // Recordings made before posters existed get one in the background.
     if (p.status === 'ready' && !p.poster && p.screen?.file && !busy.has(`${p.id}:poster`)) {
@@ -223,6 +225,7 @@ async function api(req, res, url, parts) {
           id: newId(),
           title: String(body.title || '').trim().slice(0, 200) || 'Untitled recording',
           mode: ['screen+cam', 'screen', 'cam'].includes(body.mode) ? body.mode : 'screen',
+          native: !!body.native,
           hasCamera: body.mode === 'screen+cam',
           status: 'recording',
           createdAt: new Date().toISOString(),
@@ -250,6 +253,7 @@ async function api(req, res, url, parts) {
       }
       if (method === 'DELETE') {
         if (busy.has(id)) return fail(res, 409, 'Project is busy');
+        if (isNativeActive(id)) await stopNative(id);
         await fsp.rm(dir, { recursive: true, force: true });
         return sendJson(res, 200, { ok: true });
       }
@@ -258,7 +262,7 @@ async function api(req, res, url, parts) {
 
     if (action === 'chunk' && method === 'POST') {
       const track = url.searchParams.get('track');
-      if (!['screen', 'camera'].includes(track)) return fail(res, 400, 'Bad track');
+      if (!['screen', 'camera', 'mic'].includes(track)) return fail(res, 400, 'Bad track');
       if (p.status !== 'recording') return fail(res, 409, 'Recording already finished');
       const seq = parseInt(url.searchParams.get('seq'), 10);
       const key = `${id}:${track}`;
@@ -270,13 +274,39 @@ async function api(req, res, url, parts) {
       return sendJson(res, 200, { ok: true });
     }
 
+    if (action === 'native' && method === 'POST') {
+      const body = await readJson(req);
+      const act = String(body.action || '');
+      if (act === 'start') {
+        if (p.status !== 'recording') return fail(res, 409, 'Recording already finished');
+        const display = /^\d{1,12}$/.test(String(body.display)) ? String(body.display) : 'cursor';
+        const ev = await startNative(id, path.join(dir, 'screen.native.mov'), { display, audio: body.audio !== false });
+        return sendJson(res, 200, { epoch: ev.epoch, width: ev.width, height: ev.height });
+      }
+      if (act === 'pause' || act === 'resume') return sendJson(res, 200, { ok: controlNative(id, act) });
+      if (act === 'stop') {
+        const r = await stopNative(id);
+        if (r?.clicks?.length) {
+          const fresh = (await readProject(id)) || p;
+          fresh.clicks = r.clicks.slice(0, 5000);
+          await writeProject(fresh);
+        }
+        return sendJson(res, 200, { ok: true, clicks: r?.clicks?.length || 0, error: r?.error || null });
+      }
+      return fail(res, 400, 'Unknown action');
+    }
+
     if (action === 'finish' && method === 'POST') {
       const body = await readJson(req);
       if (p.status === 'ready') return sendJson(res, 200, p);
+      if (isNativeActive(id)) {
+        const r = await stopNative(id);
+        if (r?.clicks?.length) p.clicks = r.clicks.slice(0, 5000);
+      }
       if (busy.has(id)) return fail(res, 409, 'Already processing');
       busy.add(id);
       try {
-        await finaliseRecording(dir, p, { cameraOffset: body.cameraOffset });
+        await finaliseRecording(dir, p, { cameraOffset: body.cameraOffset, micOffset: body.micOffset });
         p.edits = defaultEdits(p.screen.w, p.screen.h);
         if (p.mode === 'cam') p.edits.bubble.mirror = false;
         await writeProject(p);
@@ -415,6 +445,9 @@ async function api(req, res, url, parts) {
     const j = getJob(parts[2]);
     return j ? sendJson(res, 200, j) : fail(res, 404, 'No such job');
   }
+
+  if (parts[1] === 'native' && parts[2] === 'status') return sendJson(res, 200, await nativeStatus());
+  if (parts[1] === 'native' && parts[2] === 'permission' && req.method === 'POST') return sendJson(res, 200, await requestPermission());
 
   if (parts[1] === 'ai' && parts[2] === 'status') return sendJson(res, 200, await aiStatus());
 

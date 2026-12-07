@@ -6,7 +6,8 @@ Step by step, for anyone. You will paste a few commands into Terminal. Each step
 
 - A Mac on macOS 13 (Ventura) or later. Check under Apple menu > About This Mac. It has been built and used on Apple silicon; Intel Macs have not been tested.
 - Google Chrome installed.
-- Access to this repository on GitHub. It is private: ask the owner to add you, then accept the invitation they send to your email.
+
+You do not need a GitHub account.
 
 To open Terminal: press Cmd+Space, type `Terminal`, press Return. Paste each command below and press Return.
 
@@ -32,31 +33,23 @@ Paste the install command from https://brew.sh:
 
 When it finishes, it prints **Next steps** with two or three commands. Run those too, then open a new Terminal window.
 
-## 3. Node.js, ffmpeg and the GitHub tool
+## 3. Node.js and ffmpeg
 
 ```sh
-brew install node ffmpeg gh
+brew install node ffmpeg
 ```
 
-Node.js runs Local Loom, ffmpeg does the video work, and `gh` downloads the code from GitHub.
+Node.js runs Local Loom and ffmpeg does the video work.
 
-## 4. Sign in to GitHub
-
-```sh
-gh auth login
-```
-
-Choose **GitHub.com**, then **HTTPS**, then **Login with a web browser**, and follow the prompts.
-
-## 5. Download Local Loom
+## 4. Download Local Loom
 
 ```sh
-gh repo clone YT-proj/local-loom ~/local-loom
+git clone https://github.com/YT-proj/local-loom.git ~/local-loom
 ```
 
 This puts it in a `local-loom` folder in your home folder. Keep it there: the app runs from this folder and your recordings are saved inside it.
 
-## 6. Build and install the menu bar app
+## 5. Build and install the menu bar app
 
 ```sh
 cd ~/local-loom && zsh desktop/build.sh
@@ -64,7 +57,7 @@ cd ~/local-loom && zsh desktop/build.sh
 
 It ends with `Installed to ~/Applications/Local Loom.app`.
 
-## 7. Start it
+## 6. Start it
 
 ```sh
 open ~/Applications/"Local Loom.app"
@@ -72,7 +65,7 @@ open ~/Applications/"Local Loom.app"
 
 A record icon appears in the menu bar at the top right of your screen. Click it and tick **Open at Login** if you want it there every time you start your Mac.
 
-## 8. Your first recording: permissions
+## 7. Your first recording: permissions
 
 macOS asks for a few permissions the first time. Allow each one.
 
@@ -108,7 +101,7 @@ The app looks for Node.js and ffmpeg in `/opt/homebrew/bin`, `/usr/local/bin` an
 Another app already uses ⌥⇧L or ⌥⇧P. Use the menu bar icon instead, or quit the other app and reopen Local Loom.
 
 **Chrome's picker shows no screens, or the recording is black**
-Chrome does not have screen recording permission yet. See step 8.4, and remember to quit and reopen Chrome.
+Chrome does not have screen recording permission yet. See step 7.4, and remember to quit and reopen Chrome.
 
 **The shortcut opens Chrome but the recorder does not come to the front**
 Allow Local Loom in System Settings > Privacy & Security > Automation, under Google Chrome.
@@ -119,8 +112,8 @@ Check System Settings > Privacy & Security > Camera and Microphone for Google Ch
 **`brew: command not found` after installing Homebrew**
 Run the **Next steps** commands Homebrew printed, then open a new Terminal window.
 
-**`gh repo clone` says the repository is not found**
-You have not been added yet, have not accepted the invitation, or are signed in to a different GitHub account. `gh auth status` shows who you are signed in as.
+**`git clone` says the destination already exists**
+You have downloaded it before. Update it instead (see Updating).
 
 **You moved the `local-loom` folder**
 Run `zsh desktop/build.sh` again from its new place, so the app knows where it is.

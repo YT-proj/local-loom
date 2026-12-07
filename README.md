@@ -16,9 +16,8 @@ Short version, for people who already use Homebrew:
 
 ```sh
 xcode-select --install                  # Apple's command line tools (skip if already installed)
-brew install node ffmpeg gh
-gh auth login                           # sign in to GitHub
-gh repo clone YT-proj/local-loom ~/local-loom
+brew install node ffmpeg
+git clone https://github.com/YT-proj/local-loom.git ~/local-loom
 cd ~/local-loom && zsh desktop/build.sh # builds and installs ~/Applications/Local Loom.app
 open ~/Applications/"Local Loom.app"
 ```

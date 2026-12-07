@@ -328,8 +328,8 @@ export async function mount(root, id) {
 
   function renderInspector() {
     const scrollTop = insp.scrollTop;
-    const keepScroll = insp.dataset.tab === S.tab;
-    insp.dataset.tab = S.tab;
+    const keepScroll = insp.dataset.view === S.tab;
+    insp.dataset.view = S.tab;
     renderInspectorInner();
     if (keepScroll) insp.scrollTop = scrollTop;
     if (S.tab !== 'edit') panel.afterRender(insp);

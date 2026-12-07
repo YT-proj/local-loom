@@ -15,16 +15,18 @@ export function createCaptionsPanel(ed) {
   let lastNow = null;
   let root = null;
 
-  api('GET', '/api/ai/status').then((s) => {
+  const aiReady = api('GET', '/api/ai/status').then((s) => {
     ai = s;
-    if (S.tab !== 'edit') ed.renderInspector();
-  }).catch(() => { ai = { speech: false, writer: false }; });
+  }).catch(() => { ai = { speech: false, writer: false }; }).then(() => {
+    if (S.tab !== 'edit' && !busy) ed.renderInspector();
+  });
 
   const sel = (kind) => (S.sel?.kind === kind ? S.sel.id : null);
   const ts = (t) => fmtTime(t, true);
 
   // ---------- Generating ----------
   async function generateCaptions({ quiet = false } = {}) {
+    await aiReady;
     if (!ed.hasAudio) return toast('This recording has no audio to caption', 'error');
     if (S.edits.captions.length && !quiet && !confirm('Replace all captions with a fresh transcript? Your edits to them will be lost (you can undo).')) return false;
     busy = 'captions';
@@ -48,6 +50,7 @@ export function createCaptionsPanel(ed) {
   }
 
   async function suggestChapters() {
+    await aiReady;
     if (S.edits.cards.length && !confirm('Replace the title and chapter cards with new suggestions? (You can undo.)')) return;
     if (!S.edits.captions.length && ed.hasAudio && ai?.speech) {
       toast('Making captions first, so the chapters can follow what you say');
@@ -84,7 +87,7 @@ export function createCaptionsPanel(ed) {
         : ai && !ai.speech ? (ai.speechNote || 'Captions need macOS 26 or later.') : '';
       return `<div class="group"><h3><span class="swatch" style="background:var(--cap)"></span>Captions</h3>
         <p class="hint">Turn what you say into captions. It runs entirely on this Mac, then you can fix any word.</p>
-        <button class="btn primary" data-cap="generate" ${why || !ai ? 'disabled' : ''}>Generate captions</button>
+        <button class="btn primary" data-cap="generate" ${why ? 'disabled' : ''}>Generate captions</button>
         ${why ? `<p class="hint">${esc(why)}</p>` : ''}
         <button class="btn" data-cap="add">Add a caption by hand</button></div>`;
     }
@@ -117,7 +120,7 @@ export function createCaptionsPanel(ed) {
     if (!cards.length) {
       return `<div class="group"><h3><span class="swatch" style="background:var(--card)"></span>Title and chapters</h3>
         <p class="hint">Adds a title card at the start and a card at each new topic: its number, a title and why it matters. Based on your captions and where the screen changes.</p>
-        <button class="btn primary" data-card="suggest" ${ai ? '' : 'disabled'}>Suggest title and chapters</button>
+        <button class="btn primary" data-card="suggest">Suggest title and chapters</button>
         ${aiNote}
         <div class="row"><button class="btn small" data-card="addTitle">Add title card</button><button class="btn small" data-card="addChapter">Add chapter at playhead</button></div></div>`;
     }

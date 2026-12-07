@@ -21,6 +21,9 @@ test('groups words into captions on pauses, sentence ends and length', () => {
   assert.ok(caps[0].end <= caps[1].start);
   const long = Array.from({ length: 40 }, (_, i) => W(i * 0.2, i * 0.2 + 0.18, 'word'));
   for (const c of groupWords(long, 20)) assert.ok(c.text.length <= 64);
+  // Long lines break at a comma rather than mid-phrase.
+  const comma = 'Pick your microphone from the list, and check the level meter moves when you talk'.split(' ').map((w, i) => W(i * 0.3, i * 0.3 + 0.25, w));
+  assert.deepEqual(groupWords(comma, 10).map((c) => c.text), ['Pick your microphone from the list,', 'and check the level meter moves when you talk']);
 });
 
 test('plans chapters at scene changes and long pauses', () => {

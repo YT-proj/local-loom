@@ -15,30 +15,43 @@ const rid = () => Math.random().toString(36).slice(2, 10);
 const endsSentence = (w) => /[.?!]["')\]]?$/.test(w);
 
 // words: [[t0, t1, text], ...] -> [{id, start, end, text}]
+// Breaks on pauses and sentence ends; a line that grows too long breaks at its last comma if it can.
 export function groupWords(words, duration) {
-  const out = [];
-  let cur = null;
-  const flush = () => {
-    if (cur) out.push(cur);
-    cur = null;
-  };
+  const groups = [];
+  let cur = [];
+  const len = (ws) => ws.reduce((a, w) => a + w.text.length + 1, -1);
   for (const [t0, t1, raw] of words || []) {
-    const w = String(raw || '').trim();
-    if (!w || !Number.isFinite(+t0) || !Number.isFinite(+t1)) continue;
-    if (cur) {
-      const gap = t0 - cur.lastEnd;
-      const tooLong = cur.text.length + 1 + w.length > CAPTION_MAX_CHARS;
-      const tooSlow = t1 - cur.start > CAPTION_MAX_SECS;
-      const sentence = endsSentence(cur.text) && cur.text.length >= 18;
-      if (gap > CAPTION_GAP || tooLong || tooSlow || sentence) flush();
+    const text = String(raw || '').trim();
+    if (!text || !Number.isFinite(+t0) || !Number.isFinite(+t1)) continue;
+    const w = { t0: +t0, t1: +t1, text };
+    if (cur.length) {
+      const last = cur[cur.length - 1];
+      const gap = w.t0 - last.t1;
+      const sentence = endsSentence(last.text) && len(cur) >= 18;
+      const next = len(cur) + 1 + text.length;
+      const over = next > CAPTION_MAX_CHARS || w.t1 - cur[0].t0 > CAPTION_MAX_SECS;
+      // A sentence ending on this word may run a little long rather than leave it alone on a line.
+      const finish = endsSentence(text) && next <= CAPTION_MAX_CHARS * 1.25;
+      if (gap > CAPTION_GAP || sentence) {
+        groups.push(cur);
+        cur = [];
+      } else if (over && !finish) {
+        // Break after the last comma in the later part of the line, else here.
+        let at = cur.length;
+        for (let i = cur.length - 1; i > 0; i--) {
+          if (/[,;:]$/.test(cur[i].text) && len(cur.slice(0, i + 1)) >= CAPTION_MAX_CHARS * 0.4) {
+            at = i + 1;
+            break;
+          }
+        }
+        groups.push(cur.slice(0, at));
+        cur = cur.slice(at);
+      }
     }
-    if (!cur) cur = { id: rid(), start: +t0, end: +t1, lastEnd: +t1, text: w };
-    else {
-      cur.text += ` ${w}`;
-      cur.lastEnd = +t1;
-    }
+    cur.push(w);
   }
-  flush();
+  if (cur.length) groups.push(cur);
+  const out = groups.map((g) => ({ id: rid(), start: g[0].t0, lastEnd: g[g.length - 1].t1, text: g.map((w) => w.text).join(' ') }));
   return out.map((c, i) => {
     const next = out[i + 1];
     let end = c.lastEnd + CAPTION_HOLD;

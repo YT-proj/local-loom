@@ -8,6 +8,8 @@ export const CAPTION_HOLD = 0.3; // keep a caption up a little after the last wo
 export const TITLE_SECS = 3.5;
 export const CHAPTER_SECS = 4;
 export const FADE = 0.25;
+export const MIN_CHAPTER = 15; // seconds between chapters, at least
+const MIN_SCORE = 1.5; // a 1.5 s pause, or a screen change
 
 const rid = () => Math.random().toString(36).slice(2, 10);
 const endsSentence = (w) => /[.?!]["')\]]?$/.test(w);
@@ -53,9 +55,10 @@ const round = (v) => Math.round(v * 1000) / 1000;
 // Returns [{start, end, text}] covering the whole recording.
 export function planSections(captions, scenes, duration) {
   const caps = [...(captions || [])].sort((a, b) => a.start - b.start);
-  const want = clamp(Math.round(duration / 75), 1, 8);
-  if (want < 2) return [{ start: 0, end: duration, text: caps.map((c) => c.text).join(' ') }];
-  const minGap = Math.max(20, duration / (want * 2));
+  // Chapters follow the content: a clear pause or a screen change, at least MIN_CHAPTER apart.
+  const want = clamp(Math.floor(duration / 25), 1, 8);
+  if (duration < 45) return [{ start: 0, end: duration, text: caps.map((c) => c.text).join(' ') }];
+  const minGap = MIN_CHAPTER;
   const sceneNear = (a, b) => (scenes || []).filter((s) => s.t >= a && s.t <= b).reduce((m, s) => Math.max(m, s.score), 0);
 
   const cands = [];
@@ -74,6 +77,7 @@ export function planSections(captions, scenes, duration) {
   const picks = [];
   for (const c of cands.sort((a, b) => b.score - a.score)) {
     if (picks.length >= want - 1) break;
+    if (c.score < MIN_SCORE) break;
     if (c.t < minGap || duration - c.t < minGap) continue;
     if (picks.some((p) => Math.abs(p - c.t) < minGap)) continue;
     picks.push(c.t);

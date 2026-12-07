@@ -30,7 +30,7 @@ test('plans chapters at scene changes and long pauses', () => {
   caps.find((c) => c.start === 99).start = 101;
   caps.find((c) => c.start === 201).start = 203;
   const s = planSections(caps, [{ t: 202, score: 30 }], 300);
-  assert.equal(s.length, 4);
+  assert.equal(s.length, 3); // only the two clear breaks, not every sentence
   assert.equal(s[0].start, 0);
   assert.equal(s.at(-1).end, 300);
   assert.ok(s.some((x) => x.start === 203));

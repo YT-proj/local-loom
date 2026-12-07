@@ -20,9 +20,11 @@ export class Timeline {
       { kind: 'zooms', cls: 'fx', label: 'Zoom', color: 'var(--zoom)' },
       { kind: 'spots', cls: 'fx', label: 'Highlight', color: 'var(--spot)' },
       ...(host.hasCamera ? [{ kind: 'camera', cls: 'fx', label: 'Camera', color: 'var(--cam)' }] : []),
+      { kind: 'captions', cls: 'fx', label: 'Captions', color: 'var(--cap)' },
+      { kind: 'cards', cls: 'fx', label: 'Chapters', color: 'var(--card)' },
     ];
     root.innerHTML = `
-      <div class="tl-labels"><div></div>${this.tracks.map((t) => `<div><span class="dot" style="background:${t.color}"></span>${t.label}</div>`).join('')}</div>
+      <div class="tl-labels"><div></div>${this.tracks.map((t) => `<div data-kind="${t.kind || ''}"><span class="dot" style="background:${t.color}"></span>${t.label}</div>`).join('')}</div>
       <div class="tl-scroll"><div class="tl-inner">
         <div class="tl-ruler"></div>
         <div class="tl-shades"></div>
@@ -30,7 +32,11 @@ export class Timeline {
         <div class="tl-range hidden"></div>
         <div class="tl-playhead"></div>
       </div></div>`;
-    root.style.height = `${26 + this.tracks.length * 40 + 12}px`;
+    root.style.height = `${26 + this.tracks.length * 34 + 12}px`;
+    root.querySelector('.tl-labels').addEventListener('click', (e) => {
+      const k = e.target.closest('[data-kind]')?.dataset.kind;
+      if (k) host.labelClick?.(k);
+    });
     this.scroll = root.querySelector('.tl-scroll');
     this.inner = root.querySelector('.tl-inner');
     this.ruler = root.querySelector('.tl-ruler');
@@ -99,13 +105,14 @@ export class Timeline {
       for (const s of edits[tr.kind]) {
         const d = document.createElement('div');
         const isSel = sel && sel.kind === tr.kind && sel.id === s.id;
-        const cls = tr.kind === 'cuts' ? 'cut' : tr.kind === 'zooms' ? 'zoom' : tr.kind === 'spots' ? 'spot' : 'camera';
+        const cls = { cuts: 'cut', zooms: 'zoom', spots: 'spot', camera: 'camera', captions: 'caption', cards: 'chapcard' }[tr.kind];
         d.className = `seg ${cls}${isSel ? ' sel' : ''}`;
         d.dataset.kind = tr.kind;
         d.dataset.id = s.id;
         d.style.left = `${s.start * pps}px`;
         d.style.width = `${Math.max(4, (s.end - s.start) * pps)}px`;
-        const label = tr.kind === 'cuts' ? 'Cut' : tr.kind === 'zooms' ? `${s.scale.toFixed(1)}×` : tr.kind === 'spots' ? 'Highlight' : s.mode === 'full' ? 'Full camera' : 'Hidden';
+        const label = tr.kind === 'cuts' ? 'Cut' : tr.kind === 'zooms' ? `${s.scale.toFixed(1)}×` : tr.kind === 'spots' ? 'Highlight'
+          : tr.kind === 'captions' ? s.text || '(empty)' : tr.kind === 'cards' ? `${s.kind === 'title' ? 'Title: ' : ''}${s.title}` : s.mode === 'full' ? 'Full camera' : 'Hidden';
         d.innerHTML = `<span>${esc(label)}</span>`;
         d.title = `${label}: ${fmtTime(s.start, true)} to ${fmtTime(s.end, true)}`;
         el.appendChild(d);

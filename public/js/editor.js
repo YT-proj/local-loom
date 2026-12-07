@@ -2,14 +2,16 @@ import { api, esc, fmtTime, fmtDate, toast, modal, uid, $, sleep } from './util.
 import { Timeline } from './timeline.js';
 import { drawFrame, hitBubble } from './preview.js';
 import {
-  keptSegments, outputDuration, mergeRanges, clamp, MIN_SEG, sanitiseEdits, defaultEdits,
+  keptSegments, outputDuration, mergeRanges, clamp, MIN_SEG, sanitiseEdits, defaultEdits, outputSize, FPS,
 } from './effects.js';
+import { drawText, textState } from './text.js';
+import { createCaptionsPanel } from './captions-panel.js';
 
 const ICON_PLAY = '<svg width="14" height="14" viewBox="0 0 14 14"><path d="M3 1.8v10.4a.6.6 0 0 0 .9.5l8.4-5.2a.6.6 0 0 0 0-1L3.9 1.3a.6.6 0 0 0-.9.5Z" fill="currentColor"/></svg>';
 const ICON_PAUSE = '<svg width="14" height="14" viewBox="0 0 14 14"><rect x="2.5" y="1.5" width="3.2" height="11" rx="1" fill="currentColor"/><rect x="8.3" y="1.5" width="3.2" height="11" rx="1" fill="currentColor"/></svg>';
 const EXPORT_PREFS = 'loom.export';
 
-const KIND_NAMES = { cuts: 'Cut', zooms: 'Zoom', spots: 'Highlight', camera: 'Camera' };
+const KIND_NAMES = { cuts: 'Cut', zooms: 'Zoom', spots: 'Highlight', camera: 'Camera', captions: 'Caption', cards: 'Card' };
 
 export async function mount(root, id) {
   let project;
@@ -39,6 +41,7 @@ export async function mount(root, id) {
     playing: false,
     camOn: hasCam,
     alive: true,
+    tab: 'edit',
   };
 
   root.innerHTML = `
@@ -249,6 +252,8 @@ export async function mount(root, id) {
       srcW: src.w,
       srcH: src.h,
     });
+    if (!(S.sel?.kind === 'zooms' || S.sel?.kind === 'spots')) drawText(ctx, cv.width, cv.height, S.edits, S.t);
+    panel.onTime(S.t);
     raf = requestAnimationFrame(frame);
   }
 
@@ -313,12 +318,32 @@ export async function mount(root, id) {
   // ---------- Inspector ----------
   const insp = $('#insp', root);
   let sliding = false;
+  const panel = createCaptionsPanel({
+    S, id, project, dur,
+    hasAudio: !!src.hasAudio,
+    mutate, snapshot, scheduleSave, seek, renderInspector, undo, redo,
+    get timeline() { return timeline; },
+    title: () => $('#title', root).value.trim(),
+  });
 
   function renderInspector() {
-    const seg = selectedSeg();
+    const scrollTop = insp.scrollTop;
+    const keepScroll = insp.dataset.tab === S.tab;
+    insp.dataset.tab = S.tab;
+    renderInspectorInner();
+    if (keepScroll) insp.scrollTop = scrollTop;
+    if (S.tab !== 'edit') panel.afterRender(insp);
+  }
+
+  function renderInspectorInner() {
     const tip = $('#tip', root);
     tip.classList.add('hidden');
-    let html = '';
+    if (S.tab !== 'edit') {
+      insp.innerHTML = panel.tabsHtml() + panel.body();
+      return;
+    }
+    const seg = selectedSeg();
+    let html = panel.tabsHtml();
     const head = (kind, color) => `<h3><span class="swatch" style="background:${color}"></span>${KIND_NAMES[kind]}${kind === 'camera' ? '' : ''}</h3>
       <div class="kv num"><span>From</span><span>${fmtTime(seg.start, true)}</span><span>To</span><span>${fmtTime(seg.end, true)}</span><span>Length</span><span>${(seg.end - seg.start).toFixed(1)} s</span></div>`;
     const del = (label) => `<button class="btn danger" data-act="remove">${label} <span class="key">⌫</span></button>`;
@@ -326,25 +351,25 @@ export async function mount(root, id) {
     if (seg && S.sel.kind === 'zooms') {
       tip.textContent = 'Click or drag on the preview to aim the zoom. Scroll to change how far it zooms.';
       tip.classList.remove('hidden');
-      html = `<div class="group">${head('zooms', 'var(--zoom)')}
+      html += `<div class="group">${head('zooms', 'var(--zoom)')}
         <label class="field">Zoom amount<div class="slider-row"><input type="range" min="1.2" max="4" step="0.1" value="${seg.scale}" data-prop="scale"><output>${seg.scale.toFixed(1)}×</output></div></label>
         <p class="hint">The zoom eases in and out at the edges of the block. Drag the block's ends on the timeline to change when it happens.</p>
         ${del('Delete zoom')}</div>`;
     } else if (seg && S.sel.kind === 'spots') {
       tip.textContent = 'Drag on the preview to draw the area to highlight.';
       tip.classList.remove('hidden');
-      html = `<div class="group">${head('spots', 'var(--spot)')}
+      html += `<div class="group">${head('spots', 'var(--spot)')}
         <p class="hint">Everything outside the box is dimmed so viewers know where to look. Works together with zooms.</p>
         ${del('Delete highlight')}</div>`;
     } else if (seg && S.sel.kind === 'camera') {
-      html = `<div class="group">${head('camera', 'var(--cam)')}
+      html += `<div class="group">${head('camera', 'var(--cam)')}
         <div class="segmented" data-prop="mode">
           <button data-v="hidden" class="${seg.mode === 'hidden' ? 'on' : ''}">Hidden</button>
           <button data-v="full" class="${seg.mode === 'full' ? 'on' : ''}">Full screen</button>
         </div>
         ${del('Delete')}</div>`;
     } else if (seg && S.sel.kind === 'cuts') {
-      html = `<div class="group">${head('cuts', 'var(--cut)')}
+      html += `<div class="group">${head('cuts', 'var(--cut)')}
         <p class="hint">This part is skipped in playback and left out of the export.</p>
         <button class="btn" data-act="remove">Restore this part <span class="key">⌫</span></button></div>`;
     } else {
@@ -368,6 +393,7 @@ export async function mount(root, id) {
           <span>After cuts</span><span>${fmtTime(outputDuration(e.cuts, dur), true)}</span>
           <span>Source size</span><span>${src.w}×${src.h}</span>
           <span>Edits</span><span>${e.cuts.length} cuts, ${e.zooms.length} zooms, ${e.spots.length} highlights</span>
+          <span>Text</span><span>${e.captions.length} captions, ${e.cards.length} cards</span>
         </div></div>`;
       if (hasCam) {
         const b = e.bubble;
@@ -403,6 +429,7 @@ export async function mount(root, id) {
   }
 
   insp.addEventListener('click', (e) => {
+    if (panel.onClick(e)) return;
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act) return actions[act]?.();
     const rev = e.target.closest('[data-reveal]');
@@ -422,6 +449,7 @@ export async function mount(root, id) {
     }
   });
   insp.addEventListener('input', (e) => {
+    if (panel.onInput(e)) return;
     const prop = e.target.dataset.prop;
     if (!prop) return;
     if (e.target.type === 'range') {
@@ -445,7 +473,10 @@ export async function mount(root, id) {
       scheduleSave();
     }
   });
+  insp.addEventListener('keydown', (e) => panel.onKeydown(e));
+  insp.addEventListener('focusout', (e) => panel.onFocusOut(e));
   insp.addEventListener('change', (e) => {
+    if (panel.onChange(e)) return;
     const prop = e.target.dataset.prop;
     if (e.target.type === 'range') {
       sliding = false;
@@ -560,12 +591,17 @@ export async function mount(root, id) {
     select(s) {
       S.sel = s;
       if (s) S.range = null;
+      panel.revealSelection();
       timeline.render();
       renderInspector();
     },
     setRange(r) {
       S.range = r && r.end - r.start > 0.05 ? r : null;
       timeline.render();
+      renderInspector();
+    },
+    labelClick(k) {
+      S.tab = k === 'captions' ? 'captions' : 'chapters';
       renderInspector();
     },
     beginChange: snapshot,
@@ -643,6 +679,55 @@ export async function mount(root, id) {
   document.addEventListener('keydown', onKey);
 
   // ---------- Export ----------
+  // Render captions and cards as transparent frames and upload them for ffmpeg to lay over the video.
+  async function uploadTextLayer(resolution, onProgress) {
+    const e = S.edits;
+    const visibleCaps = e.captionStyle.show && e.captions.some((c) => c.text.trim());
+    if (!visibleCaps && !e.cards.length) return null;
+    const { W, H } = outputSize(src, resolution);
+    const items = [];
+    let cur = null;
+    const frames = Math.ceil(dur * FPS);
+    for (let i = 0; i < frames; i++) {
+      const t = i / FPS;
+      const st = textState(e, t);
+      const key = st.cap || st.card ? st.key : '';
+      const end = Math.min(dur, (i + 1) / FPS);
+      if (cur && cur.key === key) {
+        cur.end = end;
+        continue;
+      }
+      if (cur?.key) items.push(cur);
+      cur = { key, start: t, end, t };
+    }
+    if (cur?.key) items.push(cur);
+    if (!items.length) return null;
+
+    const token = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => (b % 36).toString(36)).join('') + Date.now().toString(36);
+    const canvas = document.createElement('canvas');
+    canvas.width = W;
+    canvas.height = H;
+    const c2 = canvas.getContext('2d');
+    const upload = async (n) => {
+      const blob = await new Promise((r) => canvas.toBlob(r, 'image/png'));
+      const r = await fetch(`/api/projects/${id}/textframe?token=${token}&n=${n}`, { method: 'POST', body: blob });
+      if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Could not prepare captions');
+    };
+    c2.clearRect(0, 0, W, H);
+    await upload('blank');
+    const pending = new Set();
+    for (let i = 0; i < items.length; i++) {
+      c2.clearRect(0, 0, W, H);
+      drawText(c2, W, H, e, items[i].t);
+      const p = upload(i).finally(() => pending.delete(p));
+      pending.add(p);
+      if (pending.size >= 4) await Promise.race(pending);
+      onProgress?.((i + 1) / items.length);
+    }
+    await Promise.all(pending);
+    return { token, W, H, items: items.map((it, n) => ({ n, start: it.start, end: it.end })) };
+  }
+
   async function openExport() {
     if (S.playing) pause();
     await flushSave();
@@ -659,7 +744,11 @@ export async function mount(root, id) {
         <option value="standard">Standard</option>
         <option value="small">Smaller file</option>
       </select></label>
-      <div class="kv num"><span>Length</span><span>${fmtTime(outLen, true)}</span></div>
+      <div class="kv num"><span>Length</span><span>${fmtTime(outLen, true)}</span>
+        ${S.edits.captions.length || S.edits.cards.length ? `<span>Text</span><span>${[
+    S.edits.captions.length ? (S.edits.captionStyle.show ? 'captions burned in' : 'captions hidden') : '',
+    S.edits.cards.length ? `${S.edits.cards.length} cards` : ''].filter(Boolean).join(', ')}</span>` : ''}</div>
+      ${S.edits.captions.length ? '<p class="hint">An .srt caption file is saved next to the MP4, for players and sites that support captions.</p>' : ''}
       <div id="prog" class="hidden" style="display:flex;flex-direction:column;gap:8px">
         <div class="progress"><div id="bar"></div></div>
         <div class="hint num" id="progText">Starting…</div>
@@ -692,7 +781,10 @@ export async function mount(root, id) {
         $('#prog', m.el).classList.remove('hidden');
         $('#acts', m.el).innerHTML = '<button class="btn" data-a="cancel">Cancel export</button>';
         try {
-          job = await api('POST', `/api/projects/${id}/export`, { resolution: res.value, quality: q.value });
+          const text = await uploadTextLayer(res.value, (f) => {
+            $('#progText', m.el).textContent = `Preparing captions and cards… ${Math.round(f * 100)}%`;
+          });
+          job = await api('POST', `/api/projects/${id}/export`, { resolution: res.value, quality: q.value, text });
         } catch (err) {
           $('#progText', m.el).textContent = err.message;
           $('#acts', m.el).innerHTML = '<button class="btn" data-a="close">Close</button>';

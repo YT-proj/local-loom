@@ -5,9 +5,11 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { finaliseRecording, detectSilences, FFMPEG } from './lib/media.js';
+import { finaliseRecording, detectSilences, detectScenes, FFMPEG } from './lib/media.js';
+import { aiStatus, transcribe, writeChapters } from './lib/ai.js';
+import { groupWords, planSections, buildCards } from './public/js/captions.js';
 import { startExport, getJob, cancelJob, RESOLUTIONS, QUALITY } from './lib/export.js';
-import { sanitiseEdits, defaultEdits } from './public/js/effects.js';
+import { sanitiseEdits, defaultEdits, outputSize, FPS } from './public/js/effects.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(ROOT, 'public');
@@ -289,6 +291,60 @@ async function api(req, res, url, parts) {
       return sendJson(res, 200, ranges.map((r) => ({ start: r.start, end: Math.min(r.end, p.duration) })));
     }
 
+    if (action === 'transcribe' && method === 'POST') {
+      if (p.status !== 'ready') return fail(res, 409, 'Not ready');
+      if (!p.screen.hasAudio) return fail(res, 400, 'This recording has no audio');
+      if (busy.has(`${id}:ai`)) return fail(res, 409, 'Already working on this recording');
+      const body = await readJson(req);
+      busy.add(`${id}:ai`);
+      try {
+        const words = await transcribe(dir, p, body.locale);
+        const captions = groupWords(words, p.duration);
+        return sendJson(res, 200, { captions });
+      } finally {
+        busy.delete(`${id}:ai`);
+      }
+    }
+
+    if (action === 'chapters' && method === 'POST') {
+      if (p.status !== 'ready') return fail(res, 409, 'Not ready');
+      if (busy.has(`${id}:ai`)) return fail(res, 409, 'Already working on this recording');
+      const body = await readJson(req);
+      const captions = sanitiseEdits({ captions: body.captions }, p.duration, p.screen.w, p.screen.h).captions;
+      busy.add(`${id}:ai`);
+      try {
+        const scenes = await detectScenes(path.join(dir, p.screen.file)).catch(() => []);
+        const sections = planSections(captions, scenes, p.duration);
+        let wording = null;
+        let note = '';
+        const st = await aiStatus();
+        if (!st.writer) note = st.writerNote || 'On-device AI is not available';
+        else if (sections.some((s) => s.text)) {
+          wording = await writeChapters(sections, body.title || p.title).catch((e) => {
+            note = e.message;
+            return null;
+          });
+        } else note = 'No speech to write titles from';
+        const cards = buildCards(sections, wording, p.duration, body.title || p.title);
+        return sendJson(res, 200, { cards, usedAI: !!wording, note });
+      } finally {
+        busy.delete(`${id}:ai`);
+      }
+    }
+
+    // Text layer frames for an export, uploaded one PNG at a time.
+    if (action === 'textframe' && method === 'POST') {
+      const token = String(url.searchParams.get('token') || '');
+      const n = String(url.searchParams.get('n') || '');
+      if (!/^[a-z0-9]{8,24}$/.test(token) || !/^(\d{1,5}|blank)$/.test(n)) return fail(res, 400, 'Bad frame');
+      const buf = await readBody(req, 16 * 1024 * 1024);
+      if (buf.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a') return fail(res, 400, 'Not a PNG');
+      const tdir = path.join(dir, '.work', `text-${token}`);
+      await fsp.mkdir(tdir, { recursive: true });
+      await fsp.writeFile(path.join(tdir, `${n}.png`), buf);
+      return sendJson(res, 200, { ok: true });
+    }
+
     if (action === 'export' && method === 'POST') {
       if (p.status !== 'ready') return fail(res, 409, 'Not ready');
       const body = await readJson(req);
@@ -296,6 +352,29 @@ async function api(req, res, url, parts) {
         resolution: RESOLUTIONS.includes(String(body.resolution)) ? String(body.resolution) : '1080',
         quality: Object.hasOwn(QUALITY, body.quality) ? body.quality : 'standard',
       };
+      if (body.text) {
+        const token = String(body.text.token || '');
+        const tdir = path.join(dir, '.work', `text-${token}`);
+        const { W, H } = outputSize(p.screen, opts.resolution);
+        if (!/^[a-z0-9]{8,24}$/.test(token) || body.text.W !== W || body.text.H !== H) return fail(res, 400, 'Text layer does not match the export size');
+        const items = [];
+        let t = 0;
+        for (const it of Array.isArray(body.text.items) ? body.text.items : []) {
+          const n = String(it.n);
+          const start = Math.round(Number(it.start) * FPS) / FPS;
+          const end = Math.round(Number(it.end) * FPS) / FPS;
+          if (!/^\d{1,5}$/.test(n) || !(start >= t - 1e-6) || !(end > start) || end > p.duration + 1) return fail(res, 400, 'Bad text layer');
+          const file = path.join(tdir, `${n}.png`);
+          if (!fs.existsSync(file)) return fail(res, 400, 'Text layer is incomplete, try exporting again');
+          items.push({ file, start, end });
+          t = end;
+        }
+        const blank = path.join(tdir, 'blank.png');
+        if (items.length) {
+          if (!fs.existsSync(blank)) return fail(res, 400, 'Text layer is incomplete, try exporting again');
+          opts.text = { dir: tdir, blank, items };
+        } else await fsp.rm(tdir, { recursive: true, force: true });
+      }
       // Export exactly what is saved on disk.
       const job = startExport(p, dir, opts, async (j) => {
         const fresh = (await readProject(id)) || p;
@@ -325,6 +404,8 @@ async function api(req, res, url, parts) {
     const j = getJob(parts[2]);
     return j ? sendJson(res, 200, j) : fail(res, 404, 'No such job');
   }
+
+  if (parts[1] === 'ai' && parts[2] === 'status') return sendJson(res, 200, await aiStatus());
 
   if (parts[1] === 'info') return sendJson(res, 200, { library: LIBRARY, platform: process.platform });
 

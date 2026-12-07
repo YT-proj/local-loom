@@ -102,6 +102,13 @@ export function bubbleGeom(bubble, W, H) {
   return { x: ox + border, y: oy + border, size, border, ox, oy, outer, radius, outerRadius: radius + border };
 }
 
+// Export frame size for a resolution choice ('source' or a height).
+export function outputSize(src, resolution) {
+  const even = (v) => Math.max(2, Math.round(v / 2) * 2);
+  const H = even(resolution === 'source' ? src.h : Math.min(+resolution || 1080, src.h));
+  return { W: even((src.w * H) / src.h), H };
+}
+
 export function defaultEdits(w, h) {
   const size = 0.3;
   const margin = 0.04 * h;
@@ -111,6 +118,9 @@ export function defaultEdits(w, h) {
     zooms: [],
     spots: [],
     camera: [],
+    captions: [],
+    cards: [],
+    captionStyle: { show: true, size: 'm' },
     bubble: {
       shape: 'circle',
       size,
@@ -147,6 +157,17 @@ export function sanitiseEdits(e, duration, w, h) {
   out.camera = (e?.camera || [])
     .map((s) => ({ ...seg(s), mode: s.mode === 'full' ? 'full' : 'hidden' }))
     .filter(ok);
+  const str = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+  out.captions = (e?.captions || [])
+    .map((s) => ({ ...seg(s), text: str(s.text, 300) }))
+    .filter(ok)
+    .sort((a, b) => a.start - b.start);
+  out.cards = (e?.cards || [])
+    .map((s) => ({ ...seg(s), kind: s.kind === 'title' ? 'title' : 'chapter', title: str(s.title, 120), sub: str(s.sub, 200) }))
+    .filter(ok)
+    .sort((a, b) => a.start - b.start);
+  const cs = e?.captionStyle || {};
+  out.captionStyle = { show: cs.show !== false, size: ['s', 'm', 'l'].includes(cs.size) ? cs.size : 'm' };
   const b = e?.bubble || {};
   out.bubble = {
     shape: b.shape === 'rounded' ? 'rounded' : 'circle',

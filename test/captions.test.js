@@ -7,6 +7,7 @@ import { FFMPEG, run, probe, finaliseRecording } from '../lib/media.js';
 import { startExport, getJob } from '../lib/export.js';
 import { defaultEdits, sanitiseEdits } from '../public/js/effects.js';
 import {
+  syncWords, visibleText, fillerRanges, subtractRange, allWords, wordsRange, isFiller,
   groupWords, planSections, buildCards, toSrt, outputCaptions, toOutputTime, splitCaption, joinCaptions, replaceAll, ruleTitle,
 } from '../public/js/captions.js';
 
@@ -125,4 +126,46 @@ test('export lays the text layer over the video and writes an SRT', { timeout: 1
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
   }
+});
+
+test('word timings survive text fixes', () => {
+  const c = { start: 0, end: 3, text: "There's a 32nd countdown", words: [[0, 0.4, "There's"], [0.4, 0.5, 'a'], [0.5, 1.2, '32nd'], [1.2, 2, 'countdown']] };
+  const w = syncWords(c, "There's a 3 second countdown");
+  assert.equal(w.length, 5);
+  assert.deepEqual(w[0], [0, 0.4, "There's"]);
+  assert.deepEqual(w[4], [1.2, 2, 'countdown']);
+  assert.ok(w[2][0] >= 0.5 && w[3][1] <= 1.2, JSON.stringify(w)); // new words fill the old word's time
+  const caps = groupWords([W(0, 0.2, 'So,'), W(0.3, 0.6, 'um,'), W(0.7, 1, 'hello.')], 5);
+  assert.deepEqual(caps[0].words.map((x) => x[2]), ['So,', 'um,', 'hello.']);
+});
+
+test('cut words disappear from captions and SRT, and come back when restored', () => {
+  const cap = { id: 'a', start: 0, end: 2, text: 'So, um, hello there.', words: [[0, 0.3, 'So,'], [0.4, 0.7, 'um,'], [0.9, 1.2, 'hello'], [1.2, 1.6, 'there.']] };
+  assert.ok(isFiller('Um,') && isFiller('uh') && !isFiller('like'));
+  const fr = fillerRanges([cap], []);
+  assert.equal(fr.length, 1);
+  assert.ok(fr[0].start >= 0.3 && fr[0].start < 0.4 && fr[0].end > 0.7 && fr[0].end <= 0.9, JSON.stringify(fr));
+  const cuts = fr.map((r, i) => ({ id: `f${i}`, ...r }));
+  assert.equal(visibleText(cap, cuts), 'So, hello there.');
+  assert.equal(fillerRanges([cap], cuts).length, 0);
+  assert.match(toSrt([cap], cuts, 2), /So, hello there\./);
+  assert.equal(visibleText(cap, subtractRange(cuts, 0.3, 0.9)), 'So, um, hello there.');
+  // Selecting the middle words cuts exactly them.
+  const words = allWords([cap]);
+  const r = wordsRange(words, 1, 2);
+  assert.equal(visibleText(cap, [r]), 'So, there.');
+});
+
+test('subtractRange splits a cut around the restored part', () => {
+  const out = subtractRange([{ id: 'x', start: 1, end: 5 }], 2, 3);
+  assert.deepEqual(out.map((r) => [r.start, r.end]), [[1, 2], [3, 5]]);
+  assert.deepEqual(subtractRange([{ id: 'x', start: 1, end: 2 }], 0, 3), []);
+});
+
+test('splitting a caption with word timings splits between words', () => {
+  const c = { id: 'a', start: 0, end: 2, text: 'one two three', words: [[0, 0.5, 'one'], [0.6, 1, 'two'], [1.4, 1.8, 'three']] };
+  const [x, y] = splitCaption(c, 8);
+  assert.equal(x.text, 'one two');
+  assert.equal(x.end, 1.2);
+  assert.deepEqual(y.words, [[1.4, 1.8, 'three']]);
 });

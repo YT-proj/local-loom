@@ -2,7 +2,7 @@
 // browser at export time, into transparent frames that ffmpeg lays over the video.
 // Everything is sized from the frame height so every resolution looks the same.
 import { activeAt, clamp } from './effects.js';
-import { FADE } from './captions.js';
+import { FADE, visibleText } from './captions.js';
 
 const FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "Helvetica Neue", Arial, sans-serif';
 const CAPTION_SIZE = { s: 0.04, m: 0.05, l: 0.062 };
@@ -163,5 +163,6 @@ export function drawText(ctx, W, H, edits, t, state = textState(edits, t)) {
   const { cap, card, alpha } = state;
   if (card?.kind === 'title') drawTitle(ctx, W, H, card, alpha);
   else if (card) drawChapter(ctx, W, H, card, alpha, chapterNumber(edits, card));
-  if (cap && cap.text) drawCaption(ctx, W, H, cap, edits.captionStyle?.size);
+  const words = cap ? visibleText(cap, edits.cuts) : '';
+  if (words) drawCaption(ctx, W, H, { ...cap, text: words }, edits.captionStyle?.size);
 }

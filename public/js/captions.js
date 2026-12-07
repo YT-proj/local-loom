@@ -51,14 +51,17 @@ export function groupWords(words, duration) {
     cur.push(w);
   }
   if (cur.length) groups.push(cur);
-  const out = groups.map((g) => ({ id: rid(), start: g[0].t0, lastEnd: g[g.length - 1].t1, text: g.map((w) => w.text).join(' ') }));
+  const out = groups.map((g) => ({
+    id: rid(), start: g[0].t0, lastEnd: g[g.length - 1].t1, text: g.map((w) => w.text).join(' '),
+    words: g.map((w) => [round(w.t0), round(w.t1), w.text]),
+  }));
   return out.map((c, i) => {
     const next = out[i + 1];
     let end = c.lastEnd + CAPTION_HOLD;
     end = Math.max(end, c.start + 0.8); // readable minimum
     if (next) end = Math.min(end, next.start);
     if (Number.isFinite(duration)) end = Math.min(end, duration);
-    return { id: c.id, start: round(c.start), end: round(Math.max(end, c.start + 0.05)), text: c.text };
+    return { id: c.id, start: round(c.start), end: round(Math.max(end, c.start + 0.05)), text: c.text, words: c.words };
   });
 }
 
@@ -175,7 +178,8 @@ export function outputCaptions(captions, cuts, duration) {
       }
       acc += k.end - k.start;
     }
-    if (first !== null && String(c.text).trim()) out.push({ start: first, end: last, text: String(c.text).trim() });
+    const text = visibleText(c, cuts);
+    if (first !== null && text) out.push({ start: first, end: last, text });
   }
   return out;
 }
@@ -195,21 +199,156 @@ export function toSrt(captions, cuts, duration) {
     .join('\n');
 }
 
+// ---------- Words ----------
+// Each caption carries word timings: words: [[t0, t1, text], ...] in source seconds.
+// The cuts are the single source of truth: a word inside a cut is not shown or spoken.
+
+const tokens = (text) => String(text || '').split(/\s+/).filter(Boolean);
+const norm = (w) => String(w).toLowerCase().replace(/[^\p{L}\p{N}']/gu, '');
+
+// Words spread over the caption in proportion to their length (hand-typed captions).
+export function spreadWords(text, start, end) {
+  const t = tokens(text);
+  const total = t.reduce((a, w) => a + w.length + 1, 0) || 1;
+  let at = start;
+  return t.map((w) => {
+    const d = ((end - start) * (w.length + 1)) / total;
+    const out = [round(at), round(at + d), w];
+    at += d;
+    return out;
+  });
+}
+
+export function captionWords(c) {
+  const t = tokens(c.text);
+  if (Array.isArray(c.words) && c.words.length === t.length) return c.words.map((w, i) => [w[0], w[1], t[i]]);
+  return spreadWords(c.text, c.start, c.end);
+}
+
+// After the text of a caption changes, keep the timings of every word that is still there
+// (matched in order), and fit new words into the time between their neighbours.
+export function syncWords(c, newText) {
+  const old = Array.isArray(c.words) && c.words.length ? c.words : spreadWords(c.text, c.start, c.end);
+  const nt = tokens(newText);
+  const n = old.length;
+  const m = nt.length;
+  // Longest common subsequence on normalised words.
+  const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) {
+    for (let j = m - 1; j >= 0; j--) {
+      L[i][j] = norm(old[i][2]) === norm(nt[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    }
+  }
+  const match = new Array(m).fill(-1);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (norm(old[i][2]) === norm(nt[j])) { match[j] = i; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+  }
+  // Unmatched old words that sit between matches give their time to the new words there.
+  const out = new Array(m);
+  let j = 0;
+  while (j < m) {
+    if (match[j] >= 0) {
+      const w = old[match[j]];
+      out[j] = [w[0], w[1], nt[j]];
+      j++;
+      continue;
+    }
+    let k = j;
+    while (k < m && match[k] < 0) k++;
+    const prevI = j > 0 ? match[j - 1] : -1;
+    const nextI = k < m ? match[k] : n;
+    const a = prevI >= 0 ? old[prevI][1] : (old[0]?.[0] ?? c.start);
+    const b = nextI < n ? old[nextI][0] : (old[n - 1]?.[1] ?? c.end);
+    const span = spreadWords(nt.slice(j, k).join(' '), Math.min(a, b), Math.max(a, b));
+    for (let x = j; x < k; x++) out[x] = span[x - j];
+    j = k;
+  }
+  return out;
+}
+
+const inCut = (w, cuts) => {
+  const mid = (w[0] + w[1]) / 2;
+  return (cuts || []).some((c) => mid >= c.start && mid < c.end);
+};
+
+export function isWordCut(w, cuts) {
+  return inCut(w, cuts);
+}
+
+// The caption's text without the words that have been cut.
+export function visibleText(c, cuts) {
+  if (!cuts?.length) return String(c.text || '').trim();
+  return captionWords(c).filter((w) => !inCut(w, cuts)).map((w) => w[2]).join(' ').trim();
+}
+
+// All words in time order, with the caption they belong to.
+export function allWords(captions) {
+  const out = [];
+  for (const c of [...(captions || [])].sort((a, b) => a.start - b.start)) {
+    captionWords(c).forEach((w, i) => out.push({ t0: w[0], t1: w[1], text: w[2], cap: c.id, i }));
+  }
+  return out;
+}
+
+// The time range to cut for words i..j of a flat word list: the words plus a little of the
+// gaps either side, so no half-word or click is left behind and the joins stay natural.
+export function wordsRange(words, i, j) {
+  const a = words[i];
+  const b = words[j];
+  const prev = words[i - 1];
+  const next = words[j + 1];
+  const before = prev ? Math.max(0, Math.min(0.12, (a.t0 - prev.t1) / 2)) : 0.12;
+  const after = next ? Math.max(0, Math.min(0.12, (next.t0 - b.t1) / 2)) : 0.12;
+  return { start: round(Math.max(0, a.t0 - before)), end: round(b.t1 + after) };
+}
+
+// Remove [a, b) from a list of ranges.
+export function subtractRange(ranges, a, b) {
+  const out = [];
+  for (const r of ranges || []) {
+    if (r.end <= a || r.start >= b) { out.push(r); continue; }
+    if (r.start < a - 0.01) out.push({ ...r, end: a });
+    if (r.end > b + 0.01) out.push({ ...r, id: r.start < a - 0.01 ? rid() : r.id, start: b });
+  }
+  return out;
+}
+
+const FILLER_WORDS = new Set(['um', 'umm', 'uh', 'uhh', 'uhm', 'erm', 'er', 'err', 'ah', 'ahh', 'hmm', 'hm', 'mm', 'mmm']);
+export const isFiller = (text) => FILLER_WORDS.has(norm(text));
+
+// Ranges that would cut every filler word not already cut.
+export function fillerRanges(captions, cuts) {
+  const words = allWords(captions);
+  const out = [];
+  words.forEach((w, i) => {
+    if (isFiller(w.text) && !inCut([w.t0, w.t1], cuts)) out.push(wordsRange(words, i, i));
+  });
+  return out;
+}
+
 // ---------- Editing helpers ----------
 
-// Split a caption at a character position; time is shared in proportion to the text.
+// Split a caption at a character position. With word timings it splits between words.
 export function splitCaption(c, pos) {
   const text = c.text;
   const a = text.slice(0, pos).trim();
   const b = text.slice(pos).trim();
   if (!a || !b) return null;
-  const frac = clamp(a.length / (a.length + b.length), 0.1, 0.9);
-  const mid = round(c.start + (c.end - c.start) * frac);
-  return [{ ...c, end: mid, text: a }, { id: rid(), start: mid, end: c.end, text: b }];
+  const words = captionWords(c);
+  const na = tokens(a).length;
+  const cleanBreak = tokens(a).length + tokens(b).length === words.length;
+  let mid;
+  if (cleanBreak && words[na]) mid = round((words[na - 1][1] + words[na][0]) / 2);
+  else mid = round(c.start + (c.end - c.start) * clamp(a.length / (a.length + b.length), 0.1, 0.9));
+  mid = clamp(mid, c.start + 0.05, c.end - 0.05);
+  return [
+    { ...c, end: mid, text: a, words: cleanBreak ? words.slice(0, na) : syncWords(c, a) },
+    { id: rid(), start: mid, end: c.end, text: b, words: cleanBreak ? words.slice(na) : spreadWords(b, mid, c.end) },
+  ];
 }
 
 export function joinCaptions(a, b) {
-  return { ...a, end: Math.max(a.end, b.end), text: `${a.text} ${b.text}`.trim() };
+  return { ...a, end: Math.max(a.end, b.end), text: `${a.text} ${b.text}`.trim(), words: [...captionWords(a), ...captionWords(b)] };
 }
 
 // Find and replace across all captions. Whole words, case-insensitive; keeps a leading capital.
@@ -223,7 +362,7 @@ export function replaceAll(captions, find, repl) {
       count++;
       return /^[A-Z]/.test(m) && /^[a-z]/.test(repl) ? repl[0].toUpperCase() + repl.slice(1) : repl;
     });
-    return text === c.text ? c : { ...c, text };
+    return text === c.text ? c : { ...c, text, words: syncWords(c, text) };
   });
   return { captions: out, count };
 }

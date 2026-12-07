@@ -159,7 +159,15 @@ export function sanitiseEdits(e, duration, w, h) {
     .filter(ok);
   const str = (v, max) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
   out.captions = (e?.captions || [])
-    .map((s) => ({ ...seg(s), text: str(s.text, 300) }))
+    .map((s) => {
+      const c = { ...seg(s), text: str(s.text, 300) };
+      if (Array.isArray(s.words)) {
+        c.words = s.words.slice(0, 400)
+          .filter((w) => Array.isArray(w) && Number.isFinite(+w[0]) && Number.isFinite(+w[1]))
+          .map((w) => [clamp(+w[0], 0, duration), clamp(+w[1], 0, duration), str(w[2], 40)]);
+      }
+      return c;
+    })
     .filter(ok)
     .sort((a, b) => a.start - b.start);
   out.cards = (e?.cards || [])
